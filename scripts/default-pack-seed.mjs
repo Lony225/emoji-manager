@@ -172,7 +172,10 @@ async function make() {
 function pack() {
   const dir = DEFAULT_DIR;
   const info = verifyDir(dir);
-  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  // 标签和文件名里的日期按本机的日历算（toISOString() 是 UTC 的日期，北京时间早上 8 点前还是前一天）
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const stamp = today.replace(/-/g, '');
   const tag = option('--tag') ?? `default-pack-${stamp}`;
   const asset = `${tag}.zip`;
   const repo = (() => {
@@ -204,7 +207,7 @@ function pack() {
     packs: info.packs,
     stickers: info.stickers,
     stickerBytes: info.stickerBytes,
-    createdAt: new Date().toISOString().slice(0, 10),
+    createdAt: today,
   };
   writeFileSync(LOCK, `${JSON.stringify(lock, null, 2)}\n`);
   writeFileSync(path.join(dir, '.ok'), `${lock.sha256}\n`);

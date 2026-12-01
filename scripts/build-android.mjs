@@ -121,7 +121,10 @@ run(win ? `"${gradlew}"` : gradlew, [debug ? 'assembleDebug' : 'assembleRelease'
 const built = path.join('android', 'app', 'build', 'outputs', 'apk', variant, `app-${variant}.apk`);
 if (!existsSync(built)) die(`没有找到构建产物：${built}`);
 mkdirSync(outDir, { recursive: true });
-const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+// 文件名里的日期按本机的日历算，不用 toISOString()：那是 UTC 的日期，北京时间早上 8 点前还是前一天，
+// 凌晨打的包就会顶着昨天的日期、把昨天那个同名的包盖掉
+const now = new Date();
+const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`;
 const name = `${pkg.productName}-${pkg.version}-android${debug ? '-debug' : ''}${dev ? `-dev-${stamp}` : ''}.apk`;
 const target = path.join(outDir, name);
 copyFileSync(built, target);
