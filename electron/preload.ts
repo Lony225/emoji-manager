@@ -25,6 +25,8 @@ const installUpdates = process.argv.includes('--emoji-updates=builtin');
 // 默认表情包换了源（环境变量 EMOJI_DEFAULT_SOURCE）时，主进程把地址放在启动参数里
 const DEFAULT_SOURCE_ARG = '--emoji-default-source=';
 const defaultPackSource = process.argv.find((a) => a.startsWith(DEFAULT_SOURCE_ARG))?.slice(DEFAULT_SOURCE_ARG.length) || undefined;
+// 这次是不是自动测试启动的（主进程的 E2E）：是的话页面不做启动后的自动联网检查更新
+const e2e = process.argv.includes('--emoji-e2e');
 
 const bridge: EmojiBridge = {
   os,
@@ -32,6 +34,7 @@ const bridge: EmojiBridge = {
   windowRole,
   installUpdates,
   defaultPackSource,
+  e2e,
   readText: (rel) => invoke('fs:readText', rel),
   writeText: (rel, text) => invoke('fs:writeText', rel, text),
   readBytes: (rel) => invoke('fs:readBytes', rel),

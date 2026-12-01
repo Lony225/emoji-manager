@@ -293,6 +293,11 @@ export interface Platform {
    * 'none' 表示关掉这个功能。一般没有
    */
   readonly defaultPackSource?: string;
+  /**
+   * 这次运行是自动测试启动的（桌面端：端到端测试脚本启动的，或者是安装升级测试打的测试版）。
+   * 测试不该去连线上的服务，结果也不该取决于线上有什么：是的话不做启动后的自动检查更新。一般没有
+   */
+  readonly e2e?: boolean;
 
   init(): Promise<void>;
 

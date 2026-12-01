@@ -46,7 +46,11 @@ const E2E_BUILD = [app.getName(), path.basename(process.execPath, path.extname(p
  * 要看着测试版跑时设 EMOJI_E2E_BACKGROUND=0。
  */
 const E2E_BACKGROUND = process.env.EMOJI_E2E_BACKGROUND === '1' || (process.env.EMOJI_E2E_BACKGROUND !== '0' && E2E_BUILD);
-/** 这次运行是自动测试启动的（测试脚本一定会带 EMOJI_E2E_BACKGROUND，值是 1 或 0） */
+/**
+ * 这次运行是自动测试启动的（测试脚本一定会带 EMOJI_E2E_BACKGROUND，值是 1 或 0）。
+ * 自动测试不动系统里的登记、不连线上的服务：不登记 emojimanager:// 的处理程序，页面也不做启动后的自动检查更新
+ *（经启动参数告诉页面，见 webPreferences），页面让主进程去取的地址另记一行日志给测试脚本核对（logRequest）。
+ */
 const E2E = E2E_BUILD || process.env.EMOJI_E2E_BACKGROUND !== undefined;
 /** 网页“一键导入”用的自定义协议：emojimanager://subscribe?url=<清单地址> */
 const PROTOCOL = 'emojimanager';
@@ -141,6 +145,14 @@ function assertHttpUrl(url: string): URL {
   }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('只支持 http/https 地址');
   return u;
+}
+
+/**
+ * 自动测试时，把页面让主进程去取的地址记一行（net:fetchText / net:fetchBytes / net:download）：
+ * 测试脚本据此核对应用没有去连不该连的地方（比如启动后自动联网检查更新）。平时不记
+ */
+function logRequest(url: string): void {
+  if (E2E) console.log('[联网]', url);
 }
 
 async function atomicWrite(abs: string, data: string | Uint8Array): Promise<void> {
@@ -812,11 +824,13 @@ function webPreferences(role: 'main' | 'float'): Electron.WebPreferences {
     nodeIntegration: false,
     sandbox: true,
     spellcheck: false,
-    // 告诉 preload 这是哪个窗口、这种运行方式能不能在应用里直接安装更新，以及（测试 / 自建服务器时）默认表情包换成哪个源
+    // 告诉 preload 这是哪个窗口、这种运行方式能不能在应用里直接安装更新，（测试 / 自建服务器时）默认表情包换成哪个源，
+    // 以及这次是不是自动测试启动的（是的话页面不做启动后的自动联网检查更新）
     additionalArguments: [
       `--emoji-window-role=${role}`,
       ...(builtinUpdatesAvailable() ? ['--emoji-updates=builtin'] : []),
       ...(defaultSource ? [`--emoji-default-source=${defaultSource}`] : []),
+      ...(E2E ? ['--emoji-e2e'] : []),
     ],
   };
 }
@@ -1075,6 +1089,7 @@ function registerIpc(): void {
 
   ipcMain.handle('net:fetchText', async (_e, url: string, timeoutMs = 30000) => {
     assertHttpUrl(url);
+    logRequest(url);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {
@@ -1093,6 +1108,7 @@ function registerIpc(): void {
 
   ipcMain.handle('net:download', async (_e, url: string, rel: string, timeoutMs = 60000) => {
     assertHttpUrl(url);
+    logRequest(url);
     const abs = safeJoin(rel);
     await fsp.mkdir(path.dirname(abs), { recursive: true });
     const tmp = `${abs}.part`;
@@ -1152,6 +1168,7 @@ function registerIpc(): void {
 
   ipcMain.handle('net:fetchBytes', async (_e, url: string, timeoutMs = 20000) => {
     assertHttpUrl(url);
+    logRequest(url);
     const ac = new AbortController();
     const timer = setTimeout(() => ac.abort(), timeoutMs);
     try {

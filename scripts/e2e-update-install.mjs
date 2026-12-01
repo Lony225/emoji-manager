@@ -8,7 +8,7 @@
 // 测试安装包和正式包只差几个标识：appId、productName（可执行文件名、数据目录）、快捷方式名、包名（更新缓存目录）都带 E2E，
 // 装到 .e2e-tmp 下的临时目录，所以不会碰到本机正式安装的表情包管理器和它的资料；跑完会静默卸载并清理。
 // 测试版认得出自己（产品名 / 可执行文件名带 E2E）：窗口放在屏幕之外不抢焦点，不连线上的默认表情包服务器，
-// 也不把自己登记成 emojimanager:// 的处理程序；脚本仍会把原来的登记值存下来、结束时核对并恢复。
+// 启动后不自动去 GitHub 检查更新，也不把自己登记成 emojimanager:// 的处理程序；脚本仍会把原来的登记值存下来、结束时核对并恢复。
 // 安装 / 卸载都是静默的，期间请不要手动打开测试版应用。
 import { spawn, execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
@@ -330,14 +330,16 @@ try {
   await quitApp(cdp);
 
   // 5. 安装程序自动拉起新版时带不上环境变量，测试版得靠名字认出自己。这个会话里不一定有自动拉起，所以专门核对一次：
-  //    不带那两个环境变量、隐藏启动（--hidden 不打开主窗口，万一没认出来也不会弹到面前），看窗口的位置和默认表情包的源
+  //    不带那两个环境变量、隐藏启动（--hidden 不打开主窗口，万一没认出来也不会弹到面前），看窗口的位置、默认表情包的源，
+  //    以及页面知不知道自己是自动测试启动的（知道就不做启动后的自动联网检查更新，见 src/App.tsx）
   console.log('\n测试版认得出自己…');
   cdp = await launchInstalled({ bare: true });
   const self = await cdp.eval(
-    '({ x: window.screenX, y: window.screenY, left: screen.availLeft, top: screen.availTop, w: screen.availWidth, h: screen.availHeight, source: window.emojiBridge.defaultPackSource ?? null })',
+    '({ x: window.screenX, y: window.screenY, left: screen.availLeft, top: screen.availTop, w: screen.availWidth, h: screen.availHeight, source: window.emojiBridge.defaultPackSource ?? null, e2e: window.emojiBridge.e2e ?? null })',
   );
   check('不带环境变量：窗口也摆在屏幕之外', self.x >= self.left + self.w || self.y >= self.top + self.h, `窗口 (${self.x}, ${self.y})，屏幕 ${self.w}×${self.h}`);
   check('不带环境变量：也不连线上的默认表情包服务器', self.source === 'none', String(self.source));
+  check('不带环境变量：也知道自己是自动测试启动的（不自动联网检查更新）', self.e2e === true, String(self.e2e));
   check('不带环境变量：也没有把自己登记成 emojimanager:// 的处理程序', readProtocolHandler() === protocolBefore, readProtocolHandler());
   await quitApp(cdp);
 } catch (e) {

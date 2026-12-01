@@ -48,6 +48,8 @@ export interface EmojiBridge {
   installUpdates: boolean;
   /** 环境变量 EMOJI_DEFAULT_SOURCE 给的默认表情包源；没给就用应用内置的 */
   defaultPackSource?: string;
+  /** 这次运行是自动测试启动的（端到端测试脚本启动的，或者是安装升级测试打的测试版） */
+  e2e: boolean;
   readText(rel: string): Promise<string | null>;
   writeText(rel: string, text: string): Promise<void>;
   readBytes(rel: string): Promise<Uint8Array | null>;

@@ -21,6 +21,9 @@ export const backgroundEnv = () => ({ EMOJI_E2E_BACKGROUND: BACKGROUND ? '1' : '
  * 默认把“默认表情包”关掉（EMOJI_DEFAULT_SOURCE=none）：测试不去连真服务器，它的提示框也不会挡住别的用例；
  * 要测它的场景在 extraEnv 里给一个本地网站的地址。安装包自带的那份默认表情包也当作没带（EMOJI_DEFAULT_PACK_SEED=none，
  * 拿带着它的打包产物来跑测试时才有区别），要测它就在 extraEnv 里给一个放着测试内容的目录。
+ * 启动后的自动检查更新也不做：应用看到 EMOJI_E2E_BACKGROUND 就知道自己是自动测试启动的（electron/main.ts 的 E2E），
+ * 不去 GitHub 查最新版本——否则构建的版本号比线上旧时，会在测试中途弹出“发现新版本”，把正开着的对话框顶掉。
+ * 这时主进程还会把页面让它去取的地址各记一行“[联网] 地址”，在返回的 logs 里。
  */
 export function launchApp(root, dataDir, extraEnv = {}, port = 9333) {
   const require = createRequire(import.meta.url);

@@ -27,6 +27,12 @@ const args = new Set(process.argv.slice(2));
 // E2E_ELECTRON_BIN 可以指向打包后的可执行文件，用同一套测试验证安装包
 const launch = (dataDir, extraEnv = {}, port = PORT) => launchApp(ROOT, dataDir, extraEnv, port);
 
+/** 应用让主进程去取过的地址（自动测试时主进程每取一个记一行“[联网] 地址”，见 electron/main.ts 的 logRequest） */
+const requestedUrls = (logs) => Array.from(logs.join('').matchAll(/^\[联网\] (\S+)/gm), (m) => m[1]);
+const isLocalUrl = (url) => ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname);
+/** 查最新版本发出的请求：先连 GitHub 的接口，连不上再经加速站连同一个接口，地址里都带这一段 */
+const updateChecks = (logs) => requestedUrls(logs).filter((u) => u.includes('/releases/latest'));
+
 // ---------------------------------------------------------------- 主流程
 
 async function main() {
@@ -58,6 +64,9 @@ async function main() {
     let page = await findPage();
     let cdp = await Cdp.connect(page.webSocketDebuggerUrl);
     await cdp.waitFor('window.__emojiStore && window.__emojiStore.getState().loaded', 20000, '资料加载完成');
+    // 从现在起记下开过哪些对话框：到测试自己打开更新对话框之前，核对应用没有自动弹过（见下面“不自动检查更新”）
+    const loadedAt = Date.now();
+    await cdp.eval('(() => { window.__dialogKinds = []; window.__uiStore.subscribe((s, p) => { if (s.dialog !== p.dialog) window.__dialogKinds.push(s.dialog.kind); }); })()');
     console.log('\n第一次启动');
     const platformKind = await cdp.eval('document.title');
     check('窗口标题', platformKind === '表情包管理器', platformKind);
@@ -444,6 +453,20 @@ async function main() {
     check('带子分类的分类可以整棵拖到别的分类下', d7.parent === '测试文件夹' && /drop-into/.test(d7.cls), JSON.stringify(d7));
     const d7tree = await cdp.eval("(() => { const s = window.__emojiStore.getState(); const jia = s.categories.find(c => c.name === '甲'); const p = s.categories.find(c => c.id === jia.parentId); const gp = s.categories.find(c => c.id === p?.parentId); return [p?.name, gp?.name]; })()");
     assertEq('子分类跟着一起移动，成为第三级', JSON.stringify(d7tree), JSON.stringify(['新建父分类', '测试文件夹']));
+
+    // ---- 不自动检查更新：正常启动是资料加载完 4 秒后去 GitHub 查一次最新版本，构建的版本号比线上旧就自动弹出“发现新版本”，
+    //      把测试正开着的对话框顶掉。测试启动的应用不查（electron/main.ts 的 E2E → window.emojiBridge.e2e → src/App.tsx）。
+    //      到这里测试自己还没打开过更新对话框、也只用过本机的示例服务器；等够 8 秒再核对
+    console.log('\n不自动检查更新');
+    await sleep(Math.max(0, 8000 - (Date.now() - loadedAt)));
+    const sinceLoaded = ((Date.now() - loadedAt) / 1000).toFixed(0);
+    const auto = await cdp.eval('({ e2e: window.emojiBridge.e2e, kinds: window.__dialogKinds })');
+    check('页面知道自己是自动测试启动的', auto.e2e === true, String(auto.e2e));
+    check('启动 8 秒后没有自动弹出更新对话框', !auto.kinds.includes('update'), `加载完 ${sinceLoaded} 秒，开过的对话框：${[...new Set(auto.kinds)].join('、')}`);
+    const fetched = requestedUrls(proc.logs);
+    const outside = fetched.filter((u) => !isLocalUrl(u));
+    check('主进程的日志里记着应用连过哪些地址（示例订阅源）', fetched.includes(`${sampleUrl}/pack.json`), `${fetched.length} 条`);
+    check('没有联网去查最新版本：到这里只连过本机的示例服务器', outside.length === 0, outside.slice(0, 3).join(' | '));
 
     // ---- 更新提示对话框（用一份假的发布信息渲染）
     console.log('\n更新提示');
@@ -1110,6 +1133,7 @@ async function main() {
       const logs2 = proc2.logs.join('');
       const errs2 = logs2.split('\n').filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l));
       check('第二个实例的主进程没有报错', errs2.length === 0, errs2.slice(0, 2).join(' | '));
+      check('第二个实例也没有联网去查最新版本', updateChecks(proc2.logs).length === 0, updateChecks(proc2.logs).join(' | '));
     } finally {
       if (cdp2) cdp2.close();
       if (proc2.child.exitCode === null) proc2.child.kill();
@@ -1124,6 +1148,8 @@ async function main() {
       .split('\n')
       .filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l) && !/'net:fetchText': Error: 请求超时/.test(l));
     check('主进程没有报错', errorLines.length === 0, errorLines.slice(0, 2).join(' | '));
+    // 这一次启动里测试打开过更新对话框（它会去拉加速站名单、探测各站），但“查最新版本”只有启动后的自动检查和设置里的按钮会做
+    check('第二次启动也没有联网去查最新版本', updateChecks(proc.logs).length === 0, updateChecks(proc.logs).join(' | '));
 
     // ---- 默认表情包：本地起一个表情包网站，管理员实例上传同步，全新实例收到更新提示并下载（各自独立的数据目录）
     await runDefaultPackScenario({ root: ROOT });

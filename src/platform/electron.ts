@@ -22,6 +22,7 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
       sitePublish: true,
     },
     defaultPackSource: bridge.defaultPackSource,
+    e2e: bridge.e2e,
     async init() {},
     readText: (rel) => bridge.readText(rel),
     writeText: (rel, text) => bridge.writeText(rel, text),

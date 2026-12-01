@@ -45,6 +45,7 @@ import { LanDevicesDialog } from './components/dialogs/LanDevicesDialog';
 import { DefaultPackDialog } from './components/dialogs/DefaultPackDialog';
 import { PublishDialog } from './components/dialogs/PublishDialog';
 import { installDefaultPack } from './ui/defaultPack';
+import { platform } from './platform';
 import { useTheme } from './ui/hooks';
 
 function useShortcuts() {
@@ -231,7 +232,9 @@ export function App() {
     installLanSync();
     installUpdateListener();
     installDefaultPack();
-    if (!useLibraryStore.getState().settings.checkUpdatesOnStart) return;
+    // 自动测试启动的应用不查：测试不去连 GitHub，结果也不该取决于线上最新的版本号
+    //（构建的版本号比线上旧时，会在测试中途弹出“发现新版本”，把正开着的对话框顶掉）。设置里手动检查照常
+    if (platform.e2e || !useLibraryStore.getState().settings.checkUpdatesOnStart) return;
     const timer = setTimeout(() => void runUpdateCheck(false), 4000);
     return () => clearTimeout(timer);
   }, [loaded]);
