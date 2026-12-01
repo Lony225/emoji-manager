@@ -174,6 +174,9 @@
   .backdrop {
     padding: calc(24px + var(--sat)) 0 0;
     place-items: end center;
+    /* 这一行必须写明“正好一屏高”。不写的话，行高跟着内容走：对话框比屏幕高时（设置就是），行被撑得比屏幕还高，
+       下面 .dialog 的 max-height: 100% 是相对这一行算的，等于没限制——对话框下半截伸到屏幕外面，正文也没有可滚的余地 */
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .dialog,
@@ -189,6 +192,11 @@
 
   .dialog .body {
     padding: 12px 16px;
+  }
+
+  /* 没有底部按钮栏的对话框（设置）：导航条的位置由正文自己留 */
+  .dialog .body:last-child {
+    padding-bottom: calc(12px + var(--sab));
   }
 
   .dialog footer {
@@ -232,6 +240,29 @@
     gap: 8px;
   }
 
+  /* “小 / 中 / 大”在手机上按“每行几个”来定，不按格子的像素宽度去凑。
+     按像素凑（桌面的做法：能放下几个就放几个，再等分拉满）在窄屏上会撞档：360 宽的手机上“小”和“中”算出来都是每行 3 个，
+     格子又是等分拉满的，两档就一模一样。按个数定，多宽的手机上三档都不一样。 */
+  .grid,
+  .grid[data-size='small'],
+  .grid[data-size='large'] {
+    grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+    /* 格子的大致边长（只给还没渲染出来的卡片占位用）：屏幕宽减去两边的留白和格子之间的间隙，按个数等分 */
+    --cell: calc((100vw - 20px - (var(--cols) - 1) * 8px) / var(--cols));
+  }
+
+  .grid {
+    --cols: 3;
+  }
+
+  .grid[data-size='small'] {
+    --cols: 4;
+  }
+
+  .grid[data-size='large'] {
+    --cols: 2;
+  }
+
   .selectionbar {
     gap: 6px;
     padding-left: calc(10px + var(--sal));
@@ -240,5 +271,35 @@
 
   .toast {
     max-width: calc(100vw - 32px);
+  }
+}
+
+/* 很窄的屏幕（320 宽的小手机）：每档少一个 */
+@media (max-width: 339px) {
+  .grid {
+    --cols: 2;
+  }
+
+  .grid[data-size='small'] {
+    --cols: 3;
+  }
+
+  .grid[data-size='large'] {
+    --cols: 1;
+  }
+}
+
+/* 比一般手机宽（小平板竖着拿、折叠屏）：每档多一个 */
+@media (min-width: 480px) and (max-width: 600px) {
+  .grid {
+    --cols: 4;
+  }
+
+  .grid[data-size='small'] {
+    --cols: 5;
+  }
+
+  .grid[data-size='large'] {
+    --cols: 3;
   }
 }

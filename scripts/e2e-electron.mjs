@@ -779,6 +779,66 @@ async function main() {
     await cdp.eval('window.__uiStore.getState().closeDialog()');
     await cdp.eval("window.__emojiStore.getState().updateSettings({ theme: 'system' })");
 
+    // ---- 手机尺寸的布局：安卓版装的就是这套页面和样式，靠窄屏的那几条规则排版。把页面的可视区域压成手机大小来核对
+    console.log('\n手机尺寸的布局');
+    const gridSizeBefore = await cdp.eval('window.__emojiStore.getState().settings.gridSize');
+    const asPhone = async (width, height) => {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 0, mobile: false });
+      await cdp.waitFor(`innerWidth === ${width} && innerHeight === ${height} ? 1 : 0`, 5000, `可视区域变成 ${width}×${height}`);
+      await sleep(150);
+    };
+    try {
+      // 网格的“小 / 中 / 大”：每行的个数必须依次变少。以前按格子的像素宽度去凑，360 宽的手机上“小”和“中”都是每行 3 个，点了没区别。
+      // 数的是网格排了几列，不去比各张卡片的顶边：鼠标停在哪张卡片上，那张会抬高 2px（悬停效果），按顶边数会漏掉它
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+      const perRow = [];
+      for (const width of [320, 340, 360, 375, 393, 412, 430, 480, 600]) {
+        await asPhone(width, 760);
+        const counts = await cdp.eval(`(async () => { const out = [];
+          for (const size of ['small', 'medium', 'large']) {
+            window.__emojiStore.getState().updateSettings({ gridSize: size });
+            await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+            out.push(getComputedStyle(document.querySelector('.grid')).gridTemplateColumns.split(' ').filter(Boolean).length);
+          }
+          return out; })()`);
+        perRow.push([width, counts]);
+      }
+      check('各种宽度的手机上，小 / 中 / 大三档每行的个数都不一样（依次变少）', perRow.every(([, [s, m, l]]) => s > m && m > l && l >= 1), perRow.map(([w, c]) => `${w} 宽 ${c.join('/')}`).join('，'));
+      await cdp.eval(`window.__emojiStore.getState().updateSettings({ gridSize: '${gridSizeBefore}' })`);
+
+      // 对话框比屏幕高的时候：不能伸到屏幕外面去，正文要能滚到底。以前设置的下半截在屏幕外面，够不着也滚不动
+      const dialogBox = () =>
+        cdp.eval(`(() => { const d = document.querySelector('.dialog'); const b = d.querySelector('.body'); const r = d.getBoundingClientRect(); const br = b.getBoundingClientRect(); const f = d.querySelector('footer');
+          return { vh: innerHeight, top: Math.round(r.top), bottom: Math.round(r.bottom), client: b.clientHeight, scroll: b.scrollHeight, scrollTop: Math.round(b.scrollTop), bodyBottom: Math.round(br.bottom),
+            lastBottom: Math.round(b.lastElementChild.getBoundingClientRect().bottom), footerBottom: f ? Math.round(f.getBoundingClientRect().bottom) : null,
+            x: Math.round(br.left + br.width / 2), y: Math.round(Math.min(br.bottom, innerHeight) - 50) }; })()`);
+      await asPhone(360, 560);
+      await cdp.eval("window.__uiStore.getState().openDialog({ kind: 'settings' })");
+      await cdp.waitFor("document.querySelector('.dialog .body') ? 1 : 0", 3000, '设置对话框');
+      await sleep(300);
+      const setBefore = await dialogBox();
+      check('手机上设置比屏幕高：对话框整个在屏幕里，没有伸到外面', setBefore.top >= 0 && setBefore.bottom <= setBefore.vh && setBefore.scroll > setBefore.client + 50, JSON.stringify(setBefore));
+      // 真的滚（在正文上转滚轮，走页面自己的滚动，不是用脚本直接改滚动位置）
+      for (let i = 0; i < 40; i++) await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: setBefore.x, y: setBefore.y, deltaX: 0, deltaY: 240 });
+      await cdp.waitFor(`(() => { const b = document.querySelector('.dialog .body'); return b.scrollTop + b.clientHeight >= b.scrollHeight - 1 ? 1 : 0; })()`, 5000, '设置滚到底').catch(() => 0);
+      const setAfter = await dialogBox();
+      check('设置的正文能滚动，滚到底看得到最后一项', setAfter.scrollTop > 0 && setAfter.lastBottom <= setAfter.bodyBottom + 1 && setAfter.bodyBottom <= setAfter.vh, JSON.stringify(setAfter));
+      await cdp.eval('window.__uiStore.getState().closeDialog()');
+      // 带底部按钮栏、里面还有一个自己会滚动的列表的对话框（批量改名）：按钮要留在屏幕里，列表不能被挤没
+      const manyIds = await cdp.eval('window.__emojiStore.getState().stickers.map((s) => s.id)');
+      await cdp.eval(`window.__uiStore.getState().openDialog({ kind: 'bulkRename', ids: ${JSON.stringify(manyIds)} })`);
+      await cdp.waitFor("document.querySelector('.dialog .rename-list') ? 1 : 0", 3000, '批量改名对话框');
+      await sleep(300);
+      const rn = await dialogBox();
+      const rnList = await cdp.eval("Math.round(document.querySelector('.dialog .rename-list').getBoundingClientRect().height)");
+      check('带底部按钮的对话框（批量改名）：整个在屏幕里，按钮点得到，里面的列表没有被挤没', rn.top >= 0 && rn.bottom <= rn.vh && rn.footerBottom !== null && rn.footerBottom <= rn.vh && rnList >= 96, `${JSON.stringify(rn)}，列表高 ${rnList}`);
+      await cdp.eval('window.__uiStore.getState().closeDialog()');
+    } finally {
+      await cdp.send('Emulation.clearDeviceMetricsOverride');
+      await cdp.eval(`window.__emojiStore.getState().updateSettings({ gridSize: '${gridSizeBefore}' })`);
+      await cdp.waitFor('innerWidth > 700 ? 1 : 0', 5000, '可视区域恢复');
+    }
+
     // ---- 桌面浮窗
     console.log('\n浮窗');
     // “最近使用”只算还存在的表情（批量复制过的里面可能有后来被删掉又导入回来的）
