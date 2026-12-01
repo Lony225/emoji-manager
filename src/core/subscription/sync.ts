@@ -5,6 +5,17 @@ import { stableId } from '../ids';
 import { extFromContentType, extFromName } from '../images';
 import { parseManifestText, parsePack, type RemoteManifest, type RemotePack, type RemoteSticker } from './manifest';
 
+/**
+ * 安装包自带的图片，按内容哈希存取（Windows 安装版、macOS 的安装包里带着一份默认表情包）。
+ * 清单里某张图的哈希在这里面，同步时就直接从安装包拿，不用下载。
+ */
+export interface SeedSource {
+  /** 这张图安装包里有没有；有的话给出格式和大小 */
+  find: (hash: string) => { ext: string; size: number } | undefined;
+  /** 把它放到数据目录的 rel 下（硬链接或复制），返回实际放过去的内容的大小和 sha256（平台算得出来的话） */
+  copy: (hash: string, rel: string) => Promise<{ size: number; sha256?: string }>;
+}
+
 export interface SyncDeps {
   platform: Pick<Platform, 'fetchText' | 'download' | 'remove' | 'rename'>;
   now: () => number;
@@ -17,6 +28,13 @@ export interface SyncDeps {
    * 界面据此把“当前打开的分类”这类按编号记着的状态跟过去
    */
   onMoved?: (moved: Record<string, string>) => void;
+  /** 安装包自带的图片：有的直接拿，不下载 */
+  seed?: SeedSource;
+  /**
+   * 只装安装包自带的（要同时给 seed）：自带里没有的图这次当它不存在，不下载；也不删任何东西。
+   * 拿安装包里的清单快照做第一次导入时用——快照可能比服务器上的旧，不能据此去下载或删改
+   */
+  seedOnly?: boolean;
 }
 
 export interface SyncProgress {
@@ -36,6 +54,8 @@ export interface SyncResult {
   claimed: number;
   /** 换了编号的分类（旧编号 → 新编号）；没有就不带这个字段 */
   movedCategories?: Record<string, string>;
+  /** added / updated 里有多少张是直接从安装包自带的图里拿的（没有下载）；没有就不带这个字段 */
+  bundled?: number;
 }
 
 /**
@@ -49,7 +69,7 @@ export interface SyncPreview {
   replaced: number;
   /** 远端已经移除、同步后会从本机删掉的（订阅设成“保留”时为 0） */
   removed: number;
-  /** 不用下载就能完成的改动：名称 / 标签 / 分类调整、认领本机已有的同一张图 */
+  /** 不用下载就能完成的改动：名称 / 标签 / 分类调整、认领本机已有的同一张图、从安装包自带的图里拿 */
   quiet: number;
   /** 需要下载的字节数（清单没给大小的不计入） */
   bytes: number;
@@ -69,6 +89,9 @@ export interface SyncSnapshot {
 
 type SubSticker = Sticker & { source: StickerSourceSubscription };
 
+/** 这张图安装包里带着（格式、大小）：不用下载 */
+type Seeded = { ext: string; size: number };
+
 type Task =
   | {
       kind: 'new';
@@ -78,6 +101,7 @@ type Task =
       remoteTags: string[];
       /** 内置默认表情包：这张表情固定用这个编号（每台设备都一样）；没有就随机生成 */
       stickerId?: string;
+      seeded?: Seeded;
     }
   | {
       kind: 'redownload';
@@ -87,6 +111,7 @@ type Task =
       cur: Sticker;
       patch: Partial<Sticker>;
       source: StickerSourceSubscription;
+      seeded?: Seeded;
     };
 
 /** 订阅内表情的唯一键：包 + 远端 id */
@@ -176,6 +201,22 @@ async function downloadSticker(rs: RemoteSticker, deps: SyncDeps, fileId?: strin
   return { file: rel, ext, size: r.size, hash: actual ?? rs.hash };
 }
 
+/**
+ * 从安装包自带的图里拿一张放进 stickers/ 目录（硬链接或复制，不联网）。
+ * 和下载的一样要核对：大小、内容哈希和清单对不上的不收（安装包里的文件万一坏了，由调用方改成去下载）
+ */
+async function takeFromSeed(rs: RemoteSticker, found: Seeded, deps: SyncDeps, fileId?: string): Promise<{ file: string; ext: string; size: number; hash?: string }> {
+  if (!deps.seed || !rs.hash) throw new Error('安装包里没有这张图');
+  const rel = `stickers/${fileId ?? deps.newId()}.${found.ext}`;
+  const r = await deps.seed.copy(rs.hash, rel);
+  const actual = r.sha256 && /^[0-9a-f]{64}$/.test(r.sha256) ? r.sha256 : undefined;
+  if ((rs.size && r.size !== rs.size) || (actual && actual !== rs.hash)) {
+    await deps.platform.remove(rel).catch(() => undefined);
+    throw new Error('安装包里带的这张图内容不对');
+  }
+  return { file: rel, ext: found.ext, size: r.size, hash: actual ?? rs.hash };
+}
+
 // ---------------------------------------------------------------- 1. 拉清单
 
 interface Remote {
@@ -224,6 +265,15 @@ async function fetchRemote(sub: Subscription, platform: SyncDeps['platform']): P
  */
 function remoteIsBlank(sub: Subscription, remote: Remote): boolean {
   return sub.builtin === true && remote.total === 0;
+}
+
+/**
+ * 清单里只留安装包带着的那些图（seedOnly 用）：其余的这次当它不存在——
+ * 不为它们建分类、不排下载任务，留给之后联网的那次同步
+ */
+function onlySeeded(remote: Remote, seed: SeedSource): Remote {
+  const packs = remote.packs.map((p) => ({ ...p, stickers: p.stickers.filter((rs) => rs.hash !== undefined && seed.find(rs.hash) !== undefined) }));
+  return { ...remote, packs, total: packs.reduce((n, p) => n + p.stickers.length, 0) };
 }
 
 // ---------------------------------------------------------------- 2. 比对
@@ -355,10 +405,11 @@ interface Plan {
   existing: number;
 }
 
-/** 对比远端清单与本机资料，算出要做的事。纯计算：不联网、不改资料库 */
-function buildPlan(sub: Subscription, snap: SyncSnapshot, remote: Remote, now: () => number, newId: () => string): Plan {
+/** 对比远端清单与本机资料，算出要做的事。纯计算：不联网、不改资料库。seed：安装包自带的图，带着的标出来（不用下载） */
+function buildPlan(sub: Subscription, snap: SyncSnapshot, remote: Remote, now: () => number, newId: () => string, seed?: SeedSource): Plan {
   const { manifest, packs, failedPackKeys } = remote;
   const flat = sub.flat === true;
+  const seededOf = (rs: RemoteSticker) => (seed && rs.hash ? seed.find(rs.hash) : undefined);
 
   // —— 为每个包准备分类：
   //    单包订阅 → 一个分类；多包订阅 → 订阅名是一级分类，每个包是它下面的二级分类；
@@ -589,7 +640,7 @@ function buildPlan(sub: Subscription, snap: SyncSnapshot, remote: Remote, now: (
         // 固定编号万一已经被别的表情占了（内容不是同一张），就不指定，下载时随机生成
         const stickerId = fixed && !takenIds.has(fixed) ? fixed : undefined;
         if (stickerId) takenIds.add(stickerId);
-        tasks.push({ kind: 'new', rs, pack, cat: catOf(pack), remoteTags, stickerId });
+        tasks.push({ kind: 'new', rs, pack, cat: catOf(pack), remoteTags, stickerId, seeded: seededOf(rs) });
         continue;
       }
       const src = cur.source;
@@ -608,7 +659,7 @@ function buildPlan(sub: Subscription, snap: SyncSnapshot, remote: Remote, now: (
           updated++;
           continue;
         }
-        tasks.push({ kind: 'redownload', rs, pack, remoteTags, cur, patch, source });
+        tasks.push({ kind: 'redownload', rs, pack, remoteTags, cur, patch, source, seeded: seededOf(rs) });
         continue;
       }
       const sourceChanged = src.remoteName !== rs.name || !sameList(src.remoteTags, remoteTags);
@@ -663,20 +714,22 @@ function buildPlan(sub: Subscription, snap: SyncSnapshot, remote: Remote, now: (
 export async function previewSubscription(
   sub: Subscription,
   snap: SyncSnapshot,
-  deps: Pick<SyncDeps, 'platform' | 'now' | 'newId'>,
+  deps: Pick<SyncDeps, 'platform' | 'now' | 'newId' | 'seed'>,
 ): Promise<SyncPreview> {
   const remote = await fetchRemote(sub, deps.platform);
   const base = { packs: remote.packs.length, total: remote.total, errors: remote.errors };
   if (remoteIsBlank(sub, remote)) return { added: 0, replaced: 0, removed: 0, quiet: 0, bytes: 0, empty: true, ...base };
   const aligned = alignCategoryIds(sub, snap, remote.packs, deps.now);
-  const plan = buildPlan(sub, aligned.snap, remote, deps.now, deps.newId);
-  const added = plan.tasks.filter((t) => t.kind === 'new').length;
+  const plan = buildPlan(sub, aligned.snap, remote, deps.now, deps.newId, deps.seed);
+  // 安装包里带着的图不用下载：不算进“要下载的”，归到不用问就能做的那一类
+  const toDownload = plan.tasks.filter((t) => !t.seeded);
+  const added = toDownload.filter((t) => t.kind === 'new').length;
   return {
     added,
-    replaced: plan.tasks.length - added,
+    replaced: toDownload.length - added,
     removed: sub.deleteRemoved ? plan.gone.length : 0,
-    quiet: aligned.ops.length + plan.catOps.length + plan.immediate.length + plan.removeCats.length,
-    bytes: plan.tasks.reduce((n, t) => n + (t.rs.size ?? 0), 0),
+    quiet: aligned.ops.length + plan.catOps.length + plan.immediate.length + plan.removeCats.length + (plan.tasks.length - toDownload.length),
+    bytes: toDownload.reduce((n, t) => n + (t.rs.size ?? 0), 0),
     empty: remote.total === 0,
     ...base,
   };
@@ -703,6 +756,15 @@ export async function syncSubscription(
     apply([{ op: 'patchSubscription', id: sub.id, patch: { lastSyncAt: now(), lastError: errorMessage(e) } }]);
     throw e;
   }
+  // 只装安装包自带的：清单里只留带着的那些图；一张都用不上就什么都不动，也不算同步成功过（下次还可以再试）
+  const seedOnly = deps.seedOnly === true;
+  if (seedOnly) {
+    if (deps.seed) remote = onlySeeded(remote, deps.seed);
+    if (!deps.seed || remote.total === 0) {
+      onProgress?.({ phase: 'done', done: 0, total: 0 });
+      return { added: 0, updated: 0, removed: 0, failed: 0, errors: remote.errors, packs: remote.packs.length, claimed: 0 };
+    }
+  }
   const { manifest, packs, errors } = remote;
   const info = { name: manifest.name, description: manifest.description, homepage: manifest.homepage, remoteVersion: manifest.version };
   if (remoteIsBlank(sub, remote)) {
@@ -718,23 +780,29 @@ export async function syncSubscription(
     apply(aligned.ops);
     deps.onMoved?.(aligned.moved);
   }
-  const plan = buildPlan(sub, aligned.snap, remote, now, newId);
+  const plan = buildPlan(sub, aligned.snap, remote, now, newId, deps.seed);
   apply(plan.catOps);
   apply(plan.immediate);
   const { tasks } = plan;
   let updated = plan.updated;
 
-  // 3. 下载
+  // 3. 下载（安装包里带着的直接拿）
   const total = tasks.length;
   let done = 0;
   let added = 0;
   let failed = 0;
+  let bundled = 0;
   onProgress?.({ phase: 'download', done, total });
   await runPool(tasks, deps.concurrency ?? 4, async (task) => {
     const { rs } = task;
     try {
       // 内置默认表情包：文件名跟着固定编号走，每台设备上都一样
-      const dl = await downloadSticker(rs, deps, task.kind === 'new' ? task.stickerId : undefined);
+      const fileId = task.kind === 'new' ? task.stickerId : undefined;
+      // 安装包里带着这张图就直接拿；拿不成（文件坏了、被删了）再去下载
+      let dl = task.seeded ? await takeFromSeed(rs, task.seeded, deps, fileId).catch(() => undefined) : undefined;
+      if (dl) bundled++;
+      else if (seedOnly) throw new Error('安装包里带的这张图用不了');
+      else dl = await downloadSticker(rs, deps, fileId);
       const t = now();
       if (task.kind === 'new') {
         const sticker: Sticker = {
@@ -797,10 +865,10 @@ export async function syncSubscription(
     onProgress?.({ phase: 'download', done, total });
   });
 
-  // 4. 清理远端已移除的表情
+  // 4. 清理远端已移除的表情（只装安装包自带的那种同步不清理：手里的清单快照可能是旧的）
   let removed = 0;
   const { gone } = plan;
-  if (sub.deleteRemoved && gone.length > 0) {
+  if (!seedOnly && sub.deleteRemoved && gone.length > 0) {
     onProgress?.({ phase: 'cleanup', done: total, total });
     apply([{ op: 'removeStickers', ids: gone.map((s) => s.id), at: now() }]);
     for (const s of gone) {
@@ -810,7 +878,7 @@ export async function syncSubscription(
     removed = gone.length;
   }
   // 远端已经没有的包留下的空分类
-  if (plan.removeCats.length > 0) apply([{ op: 'removeCategories', ids: plan.removeCats, at: now() }]);
+  if (!seedOnly && plan.removeCats.length > 0) apply([{ op: 'removeCategories', ids: plan.removeCats, at: now() }]);
 
   // 5. 更新订阅信息
   const t = now();
@@ -841,5 +909,6 @@ export async function syncSubscription(
     packs: packs.length,
     claimed: plan.claimed,
     ...(aligned.ops.length > 0 ? { movedCategories: aligned.moved } : {}),
+    ...(bundled > 0 ? { bundled } : {}),
   };
 }

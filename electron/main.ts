@@ -27,7 +27,7 @@ import { registerMemeIpc, stopWorker as stopMemeWorker } from './memes';
 import { defaultDeviceName, LanService } from './lan';
 import { BuiltinUpdater, builtinUpdatesAvailable } from './updater';
 import { createSiteClient, defaultSourceFromEnv } from './site';
-import type { LanConfig, LanTarget, SiteRequest, SiteUpload, UpdateDownloadRequest } from '../src/platform/types';
+import type { BundledPack, LanConfig, LanTarget, SiteRequest, SiteUpload, UpdateDownloadRequest } from '../src/platform/types';
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const MAX_DOWNLOAD = 100 * 1024 * 1024;
@@ -228,6 +228,73 @@ function initialBounds(key: keyof WindowState): Partial<Bounds> | undefined {
   if (!E2E_BACKGROUND) return visibleBounds(b);
   const size = b && b.width > 0 && b.height > 0 ? { width: b.width, height: b.height } : {};
   return { ...size, ...offscreenPosition() };
+}
+
+// ---------------------------------------------------------------- 安装包自带的默认表情包
+
+/**
+ * 安装包里带着的一份默认表情包：resources/default-pack 下的清单快照 manifest.json 和 files/<内容的 sha256>.<格式>。
+ * 只有 Windows 安装版和 macOS 的包带（见 scripts/dist.mjs）；便携版、开发模式没有这个目录。
+ * 环境变量 EMOJI_DEFAULT_PACK_SEED 可以另指一个目录（测试用），写 none 则当作没带。
+ */
+function bundledPackDir(): string | null {
+  const fromEnv = (process.env.EMOJI_DEFAULT_PACK_SEED ?? '').trim();
+  if (fromEnv) return fromEnv.toLowerCase() === 'none' ? null : path.resolve(fromEnv);
+  return app.isPackaged ? path.join(process.resourcesPath, 'default-pack') : null;
+}
+
+const BUNDLED_FILE_RE = /^([0-9a-f]{64})\.([a-z0-9]{1,5})$/;
+let bundledPack: Promise<BundledPack | null> | null = null;
+
+async function readBundledPack(): Promise<BundledPack | null> {
+  const dir = bundledPackDir();
+  if (!dir) return null;
+  try {
+    const manifest = await fsp.readFile(path.join(dir, 'manifest.json'), 'utf8');
+    const files: BundledPack['files'] = {};
+    for (const ent of await fsp.readdir(path.join(dir, 'files'), { withFileTypes: true })) {
+      const m = ent.isFile() ? BUNDLED_FILE_RE.exec(ent.name) : null;
+      if (m) files[m[1]] = { ext: m[2], size: (await fsp.stat(path.join(dir, 'files', ent.name))).size };
+    }
+    return Object.keys(files).length > 0 ? { manifest, files } : null;
+  } catch {
+    return null; // 没带（便携版）或者读不了：都当作没有，照旧从服务器下载
+  }
+}
+
+/**
+ * 把安装包里的一张图放进资料目录。
+ * Windows / Linux：建硬链接（同一个盘上才行，刚装好时不多占空间）；不在一个盘、文件系统不支持、没权限时退回复制。
+ * macOS：用“克隆”方式复制（APFS 上同样不多占空间，而且两份互不影响），不支持时就是普通复制。
+ * 应用升级之后安装目录里的那份会换成新写的文件，资料库里的这份就成了独立的一份（内容不受影响）。
+ *
+ * 硬链接的两处是同一份数据，所以要保证谁也不原地改写它：资料目录里的表情文件从不原地改（换图、写文件都是写新文件再改名）；
+ * 安装、升级、卸载对安装目录里的文件是删掉重建。以后要是加了原地改写表情文件的功能，这里得改成复制。
+ */
+async function placeBundledFile(src: string, dst: string): Promise<void> {
+  if (process.platform === 'darwin') {
+    await fsp.copyFile(src, dst, fs.constants.COPYFILE_FICLONE);
+    return;
+  }
+  try {
+    await fsp.link(src, dst);
+  } catch {
+    await fsp.copyFile(src, dst);
+  }
+}
+
+function hashFile(file: string): Promise<{ size: number; sha256: string }> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    let size = 0;
+    fs.createReadStream(file)
+      .on('data', (chunk) => {
+        size += chunk.length;
+        hash.update(chunk);
+      })
+      .on('error', reject)
+      .on('end', () => resolve({ size, sha256: hash.digest('hex') }));
+  });
 }
 
 // ---------------------------------------------------------------- 使用记录（最近使用）
@@ -998,6 +1065,26 @@ function registerIpc(): void {
       throw netError(e);
     } finally {
       clearTimeout(timer);
+    }
+  });
+
+  ipcMain.handle('seed:info', async () => (bundledPack ??= readBundledPack()));
+  ipcMain.handle('seed:copy', async (_e, hash: unknown, rel: unknown) => {
+    if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('无效的内容哈希');
+    if (typeof rel !== 'string' || !/^stickers\/[^/\\]+$/.test(rel)) throw new Error('只能放进表情目录');
+    const dir = bundledPackDir();
+    const meta = (await (bundledPack ??= readBundledPack()))?.files[hash];
+    if (!dir || !meta) throw new Error('安装包里没有这张图');
+    const dst = safeJoin(rel);
+    await fsp.mkdir(path.dirname(dst), { recursive: true });
+    await fsp.rm(dst, { force: true });
+    try {
+      await placeBundledFile(path.join(dir, 'files', `${hash}.${meta.ext}`), dst);
+      // 放过去之后把内容读一遍算哈希：同步那边要和清单核对（硬链接和安装目录里的是同一份数据，那份万一坏了能发现）
+      return await hashFile(dst);
+    } catch (e) {
+      await fsp.rm(dst, { force: true }).catch(() => undefined);
+      throw e;
     }
   });
 

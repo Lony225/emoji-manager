@@ -24,6 +24,8 @@
 | macOS（Intel） | `Emoji.Manager-x.y.z-mac-x64.dmg` | |
 | Android 7.0+ | `Emoji.Manager-x.y.z-android.apk` | 手机版：点一下表情就打开系统分享面板发到微信 / QQ，长按有更多操作；相册 / 微信里「分享到」本应用即可存入。和桌面版一样由 GitHub Actions 构建，用发布密钥签名 |
 
+Windows 安装版和 macOS 的安装包里自带一套默认表情包（现在约 380 MB，所以这几个文件有 500 MB 左右），装完打开就有；便携版和 Android 版不带，第一次启动时提示下载。
+
 安装包目前没有代码签名：
 
 - Windows 的 SmartScreen 提示时，点「更多信息 → 仍要运行」。
@@ -73,7 +75,9 @@
 
 应用内置了一个表情包源（仓库 `site/` 那个网站的一份部署），走的就是下面“订阅”的那套同步：
 
-- 第一次启动会提示有一套默认表情包可以下载，写明多少张、多大，点了才开始下；之后源上有新内容，启动时弹窗、平时冒泡提示，顶栏出现「表情包更新」按钮。
+- Windows 安装版和 macOS 的安装包里自带这套默认表情包：装完第一次打开就有，不用下载，不联网也行。刚装好时，资料目录和安装目录在同一个盘上不多占空间（硬链接 / 克隆）；不在一个盘、或者应用升级过之后，资料库里是独立的一份。
+- 便携版和 Android 版不带：第一次启动会提示有一套默认表情包可以下载，写明多少张、多大，点了才开始下。
+- 之后源上有新内容，启动时弹窗、平时冒泡提示，顶栏出现「表情包更新」按钮，只下有差异的部分。
 - 「设置 → 默认表情包」可以关掉，或改成有更新就自动下载。
 - 往源里放内容的是管理员：桌面版「设置 → 默认表情包管理员」用口令登录后，把本机的一个分类「上传同步」上去（只传服务器上没有的图，改名、挪位置、删除都会跟过去）；也可以用网站的 `/admin` 后台。
 - 本机已经有的同一张图会直接认领，不会重复下载。
@@ -138,10 +142,12 @@ pnpm --dir site test  # 表情包网站的接口测试
 打包：
 
 ```bash
-pnpm dist:win         # release/ 下生成 Windows 安装包和便携版
-pnpm dist:mac         # 需要在 macOS 上执行
+pnpm dist:win         # release/ 下生成 Windows 安装包（带默认表情包）和便携版（不带）
+pnpm dist:mac         # 需要在 macOS 上执行；dmg / zip 都带默认表情包
 pnpm dist:android     # release/ 下生成 Android apk（见下）
 ```
+
+安装包自带的默认表情包不在 git 仓库里：打包前会按 `default-pack.lock.json` 从 GitHub 的发布页下载一个 zip（约 380 MB），校验后放进安装包（`scripts/default-pack-seed.mjs`、`scripts/dist.mjs`）。只想快点打个不带的包自测：`pnpm build && node scripts/dist.mjs win --no-seed`。
 
 Android 版用 [Capacitor](https://capacitorjs.com/) 把同一套页面装进原生壳，工程在 `android/`：
 

@@ -26,6 +26,7 @@ export function TopBar() {
   const packSource = useDefaultPackStore((s) => s.source);
   const packPreview = useDefaultPackStore((s) => s.preview);
   const packUpdating = useDefaultPackStore((s) => s.updating);
+  const packImporting = useDefaultPackStore((s) => s.importing);
   const packEnabled = useLibraryStore((s) => s.settings.defaultPack);
   const packProgress = syncStatus[DEFAULT_PACK_ID]?.progress;
   const packBusy = packUpdating || !!syncStatus[DEFAULT_PACK_ID]?.running;
@@ -122,7 +123,7 @@ export function TopBar() {
         <button
           className="btn pack-update"
           onClick={() => openDialog({ kind: 'defaultPack' })}
-          title={packBusy ? '正在下载默认表情包的更新' : '默认表情包有更新，点开看看'}
+          title={packImporting ? '正在装入安装包里自带的默认表情（不用下载）' : packBusy ? '正在下载默认表情包的更新' : '默认表情包有更新，点开看看'}
           aria-label="默认表情包更新"
         >
           {packBusy ? <Spinner /> : <Icon name="download" />}

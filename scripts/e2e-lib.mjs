@@ -19,12 +19,13 @@ export const backgroundEnv = () => ({ EMOJI_E2E_BACKGROUND: BACKGROUND ? '1' : '
 /**
  * 启动应用：开发目录里的 Electron（或 E2E_ELECTRON_BIN 指向的打包产物），带调试端口和独立的数据目录。
  * 默认把“默认表情包”关掉（EMOJI_DEFAULT_SOURCE=none）：测试不去连真服务器，它的提示框也不会挡住别的用例；
- * 要测它的场景在 extraEnv 里给一个本地网站的地址。
+ * 要测它的场景在 extraEnv 里给一个本地网站的地址。安装包自带的那份默认表情包也当作没带（EMOJI_DEFAULT_PACK_SEED=none，
+ * 拿带着它的打包产物来跑测试时才有区别），要测它就在 extraEnv 里给一个放着测试内容的目录。
  */
 export function launchApp(root, dataDir, extraEnv = {}, port = 9333) {
   const require = createRequire(import.meta.url);
   const electronPath = process.env.E2E_ELECTRON_BIN || require('electron');
-  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', ...backgroundEnv(), ...extraEnv };
+  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', EMOJI_DEFAULT_PACK_SEED: 'none', ...backgroundEnv(), ...extraEnv };
   delete env.VITE_DEV_SERVER_URL;
   delete env.ELECTRON_RUN_AS_NODE;
   // 窗口在屏幕之外（或被别的窗口整个挡住）时，Chromium 会把页面当成不可见、停止出帧，

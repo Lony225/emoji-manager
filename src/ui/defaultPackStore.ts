@@ -37,6 +37,8 @@ export interface DefaultPackState {
   error?: string;
   /** 正在下载更新 */
   updating: boolean;
+  /** 这次“更新”是在把安装包里自带的那份装进资料库（不联网） */
+  importing: boolean;
   lastResult?: SyncResult;
   /** 用户对哪一批更新点过“以后再说”（这次运行期间不再为它弹窗；顶栏的更新按钮还在） */
   dismissed?: string;
@@ -55,6 +57,7 @@ export const useDefaultPackStore = create<DefaultPackState>()((set) => ({
   source: '',
   checking: false,
   updating: false,
+  importing: false,
   admin: null,
   publish: { running: false, cancelRequested: false },
   movedCategories: {},

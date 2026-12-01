@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { stableId } from '../ids';
 import { applyOps } from '../ops';
 import type { Category, Sticker, Subscription, Tombstone } from '../types';
-import { previewSubscription, syncSubscription, type SyncDeps } from './sync';
+import { previewSubscription, syncSubscription, type SeedSource, type SyncDeps } from './sync';
 
 /** 内存里的假平台：routes 表示远端文件，files 表示本地数据目录 */
 function fakePlatform(routes: Record<string, string | Uint8Array>) {
@@ -791,5 +791,108 @@ describe('内置的默认表情包（builtin + flat）', () => {
     expect(named(h, 'A', '鸭牌')).toHaveLength(0);
     expect(h.state.stickers.filter((s) => s.categoryId === named(h, 'B', '鸭牌')[0].id).map((s) => s.name)).toEqual(['三']);
     expect(h.state.stickers).toHaveLength(2);
+  });
+
+  // ---- 安装包自带的图（Windows 安装版、macOS 的安装包里带着一份默认表情包）
+
+  /**
+   * 假的“安装包自带的图”：内容哈希 → 字节。返回的数组记下去拿过哪些；
+   * bad 里的拿到手内容哈希不对，gone 里的拿不到（文件不见了）
+   */
+  const withSeed = (h: ReturnType<typeof harness>, entries: Record<string, Uint8Array>, opts: { bad?: string[]; gone?: string[] } = {}) => {
+    const copies: string[] = [];
+    const seed: SeedSource = {
+      find: (hash) => (entries[hash] ? { ext: 'gif', size: entries[hash].length } : undefined),
+      async copy(hash, rel) {
+        copies.push(hash);
+        if (opts.gone?.includes(hash)) throw new Error('文件不见了');
+        h.files.set(rel, entries[hash]);
+        return { size: entries[hash].length, sha256: opts.bad?.includes(hash) ? 'f'.repeat(64) : hash };
+      },
+    };
+    h.deps.seed = seed;
+    return copies;
+  };
+
+  it('安装包里带着的图直接拿：不下载、不用问，编号和文件名规则跟下载来的一样', async () => {
+    const h = harness({ [MANIFEST]: siteV1 }, { subscriptions: [builtin()] }); // 没有图片可下：真去下载会失败
+    const copies = withSeed(h, { [H1]: PNG, [H2]: PNG });
+    const p = await h.preview();
+    expect(p).toMatchObject({ added: 0, replaced: 0, removed: 0, bytes: 0, total: 2, empty: false });
+    expect(p.quiet).toBeGreaterThan(0); // 不用下载就能做完：界面不提示，直接做
+    expect(copies).toEqual([]); // 预览不动文件
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 2, failed: 0, removed: 0, bundled: 2 });
+    expect(h.requests).toEqual([MANIFEST, MANIFEST]); // 只拉了清单，没有下载图片
+    expect(copies.sort()).toEqual([H1, H2]);
+    const s1 = subSticker(h, 's1');
+    expect(s1.id).toBe(stableId('st', 'sub1', 's1'));
+    expect(s1).toMatchObject({ file: `stickers/${s1.id}.gif`, ext: 'gif', size: PNG.length, hash: H1, categoryId: FIXED.ca });
+    expect(s1.source).toMatchObject({ type: 'subscription', hash: H1, remoteId: 's1' });
+    expect(h.files.has(s1.file)).toBe(true);
+    expect(treeOf(h).map((c) => c[0])).toEqual([FIXED.pp, FIXED.yp, FIXED.ca, FIXED.cb]);
+    expect(await h.preview()).toMatchObject({ added: 0, replaced: 0, removed: 0, quiet: 0 });
+    // 和一台从服务器下载的设备对得上：同样的分类编号、表情编号
+    const fresh = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    await fresh.run();
+    expect(fresh.state.stickers.map((s) => s.id).sort()).toEqual(h.state.stickers.map((s) => s.id).sort());
+    expect(fresh.state.categories.map((c) => c.id).sort()).toEqual(h.state.categories.map((c) => c.id).sort());
+  });
+
+  it('安装包里的图坏了或不见了：改成去下载，不留坏文件', async () => {
+    const h = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    const copies = withSeed(h, { [H1]: PNG, [H2]: PNG }, { bad: [H1], gone: [H2] });
+    expect(await h.preview()).toMatchObject({ added: 0, bytes: 0 }); // 比对的时候还以为都带着
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 2, failed: 0 });
+    expect(r.bundled).toBeUndefined();
+    expect(copies.sort()).toEqual([H1, H2]);
+    expect(h.requests.filter((u) => u.includes('/images/')).sort()).toEqual(Object.keys(img).sort());
+    expect([...h.files.keys()].sort()).toEqual(h.state.stickers.map((s) => s.file).sort()); // 内容不对的那份没有留下
+    expect(h.state.stickers.every((s) => s.ext === 'png')).toBe(true);
+  });
+
+  it('只装安装包自带的：没带的图不下载也不建分类，本机已有的不删；之后联网再补差异', async () => {
+    const stale: Sticker = { ...localSticker('old', H3), source: subSource('pA', 's9', H3, '服务器上已经没有的') };
+    const h = harness({ [MANIFEST]: siteV1 }, { subscriptions: [builtin()], stickers: [stale] });
+    withSeed(h, { [H1]: PNG }); // 只带了 A 包的那张
+    h.deps.seedOnly = true;
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 1, removed: 0, failed: 0, bundled: 1 });
+    expect(h.requests).toEqual([MANIFEST]);
+    expect(h.state.categories.map((c) => c.name).sort()).toEqual(['A', '皮皮', '鸭牌']); // 没有为没带的 B 建分类
+    expect(h.state.stickers.map((s) => s.id).sort()).toEqual(['old', stableId('st', 'sub1', 's1')].sort()); // 清单里没有的那张还在
+    expect(h.state.subscriptions[0].lastSuccessAt).toBeGreaterThan(0);
+    // 联网之后的正常同步：补上没带的那张，清单里没有的才删
+    h.deps.seedOnly = false;
+    h.routes['https://h.test/images/pB/2.png'] = PNG;
+    expect(await h.preview()).toMatchObject({ added: 1, removed: 1, bytes: PNG.length });
+    expect(await h.run()).toMatchObject({ added: 1, removed: 1, failed: 0 });
+    expect(h.state.stickers.map((s) => s.name).sort()).toEqual(['一', '二']);
+  });
+
+  it('只装安装包自带的：一张都用不上时什么都不动，也不算同步过', async () => {
+    const h = harness({ [MANIFEST]: siteV1 }, { subscriptions: [builtin()] });
+    withSeed(h, {});
+    h.deps.seedOnly = true;
+    expect(await h.run()).toMatchObject({ added: 0, failed: 0 });
+    expect(h.state.categories).toHaveLength(0);
+    expect(h.state.stickers).toHaveLength(0);
+    expect(h.state.subscriptions[0].lastSuccessAt).toBeUndefined();
+  });
+
+  it('远端换了图、新图安装包里正好带着：直接换上，不下载', async () => {
+    const mine: Sticker = { ...localSticker('x1', H3), source: subSource('pA', 's1', H3, '一') };
+    const moved = site([{ key: 'pA', name: 'A', group: '皮皮 / 鸭牌', stickers: [{ id: 's1', url: '/images/pA/1-new.png', name: '一', hash: H1, size: PNG.length }] }]);
+    const h = harness({ [MANIFEST]: moved }, { subscriptions: [builtin()], stickers: [mine] });
+    withSeed(h, { [H1]: PNG });
+    expect(await h.preview()).toMatchObject({ added: 0, replaced: 0, removed: 0, bytes: 0 });
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, updated: 1, failed: 0, bundled: 1 });
+    expect(h.requests).toEqual([MANIFEST, MANIFEST]);
+    const s1 = subSticker(h, 's1');
+    expect(s1).toMatchObject({ id: 'x1', ext: 'gif', hash: H1 });
+    expect(s1.file).toMatch(/^stickers\/id\d+\.gif$/);
+    expect(s1.source).toMatchObject({ hash: H1, url: 'https://h.test/images/pA/1-new.png' });
   });
 });

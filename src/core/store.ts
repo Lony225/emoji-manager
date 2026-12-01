@@ -6,6 +6,7 @@ import {
   errorMessage,
   previewSubscription as runPreview,
   syncSubscription as runSync,
+  type SeedSource,
   type SyncPreview,
   type SyncProgress,
   type SyncResult,
@@ -107,7 +108,11 @@ export interface LibraryState extends Library {
 
   addSubscription: (url: string) => Promise<{ subscription: Subscription; result: SyncResult }>;
   /** onMoved：同步过程中有分类换了编号（旧 → 新）时马上通知，界面据此把当前打开的分类跟过去 */
-  syncSubscription: (id: string, hooks?: { onMoved?: (moved: Record<string, string>) => void }) => Promise<SyncResult>;
+  /**
+   * 同步一个订阅。bundledOnly（只对内置的默认表情包有意义）：不联网，拿安装包自带的清单快照、只装安装包自带的那些图，
+   * 没带的不下载、本机已有的不删——第一次把自带的装进资料库时用
+   */
+  syncSubscription: (id: string, hooks?: { onMoved?: (moved: Record<string, string>) => void; bundledOnly?: boolean }) => Promise<SyncResult>;
   /** 只拉清单做比对：现在同步的话要下载 / 删除多少。不下载，也不改资料 */
   previewSubscription: (id: string) => Promise<SyncPreview>;
   /** 同步全部订阅（内置的默认表情包不在其内：它有自己的“有更新先提示”流程） */
@@ -169,6 +174,22 @@ async function flushSave(): Promise<void> {
       dirty = true;
     });
   return saving;
+}
+
+/** 安装包自带的默认表情包：清单快照和取图的办法（没带就是 null）。只问平台一次 */
+let bundledLoad: Promise<{ manifest: string; seed: SeedSource } | null> | undefined;
+
+function loadBundled(): Promise<{ manifest: string; seed: SeedSource } | null> {
+  bundledLoad ??= platform
+    .bundledPack()
+    .then((pack) => {
+      if (!pack) return null;
+      const files = new Map(Object.entries(pack.files));
+      const seed: SeedSource = { find: (hash) => files.get(hash), copy: (hash, rel) => platform.copyBundled(hash, rel) };
+      return { manifest: pack.manifest, seed };
+    })
+    .catch(() => null);
+  return bundledLoad;
 }
 
 function hostOf(url: string): string {
@@ -557,11 +578,24 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       if (get().syncStatus[id]?.running) throw new Error('这个订阅正在同步中');
       setStatus(id, { running: true, progress: { phase: 'fetch', done: 0, total: 0 } });
       try {
+        // 安装包自带的图只给内置的默认表情包用
+        const bundled = sub.builtin ? await loadBundled() : null;
+        const bundledOnly = hooks?.bundledOnly === true;
+        if (bundledOnly && !bundled) throw new Error('这个安装包里没有自带的表情');
         return await runSync(
           sub,
           { categories: get().categories, stickers: get().stickers },
           {
-            platform,
+            // 只装自带的：清单用安装包里的快照，不联网
+            platform:
+              bundledOnly && bundled
+                ? {
+                    fetchText: async () => ({ ok: true, status: 200, text: bundled.manifest, finalUrl: sub.url }),
+                    download: (url, rel, timeoutMs) => platform.download(url, rel, timeoutMs),
+                    remove: (rel) => platform.remove(rel),
+                    rename: (from, to) => platform.rename(from, to),
+                  }
+                : platform,
             now: Date.now,
             newId,
             // 同步途中订阅被删掉的话，后续结果直接丢弃
@@ -569,6 +603,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
               if (get().subscriptions.some((s) => s.id === id)) get().applyOps(ops);
             },
             onMoved: hooks?.onMoved,
+            seed: bundled?.seed,
+            seedOnly: bundledOnly,
           },
           (progress) => setStatus(id, { running: true, progress }),
         );
@@ -580,7 +616,8 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     async previewSubscription(id) {
       const sub = get().subscriptions.find((s) => s.id === id);
       if (!sub) throw new Error('订阅不存在');
-      return runPreview(sub, { categories: get().categories, stickers: get().stickers }, { platform, now: Date.now, newId });
+      const seed = sub.builtin ? (await loadBundled())?.seed : undefined;
+      return runPreview(sub, { categories: get().categories, stickers: get().stickers }, { platform, now: Date.now, newId, seed });
     },
 
     async syncAll(onlyAuto = false) {

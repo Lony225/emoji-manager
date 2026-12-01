@@ -1,0 +1,13 @@
+{
+  "release": "default-pack-20261201",
+  "asset": "default-pack-20261201.zip",
+  "url": "https://github.com/Lony225/emoji-manager/releases/download/default-pack-20261201/default-pack-20261201.zip",
+  "sha256": "7e4af7122e47feb52a716bf75bdad7d9b97eb7c6a2e4bd99dc2a27b6a080cb48",
+  "bytes": 398738881,
+  "source": "http://202.189.13.209:30037",
+  "manifestSha256": "4d7cb1ffc9d46fd135aa77d01d54b4a1979f6bcf0d77b23fa673409e6ac0b12e",
+  "packs": 13,
+  "stickers": 188,
+  "stickerBytes": 398657380,
+  "createdAt": "2026-12-01"
+}

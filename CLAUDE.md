@@ -14,7 +14,7 @@
 - **端到端测试在后台跑，不许弹到用户面前**：`scripts/e2e-lib.mjs` 的 `launchApp` 给应用带上 `EMOJI_E2E_BACKGROUND=1`，窗口摆在屏幕之外、显示时不激活、不进任务栏（`electron/main.ts` 的 `E2E_BACKGROUND`），每个脚本最后有一项核对“测试的窗口全程没有跑到前台”。用户自己要看着跑时才设 `E2E_SHOW=1`。新写的测试 / 演练脚本一律用 `launchApp` 启动应用，不要直接 `electron .`；主进程里新加窗口、或把窗口叫出来的地方走 `present()`，不要直接 `show()` / `focus()`。不能改成隐藏或最小化窗口：那样页面不出帧，等界面的步骤会超时。测试启动的应用也不会把自己登记成 `emojimanager://` 链接的处理程序（不带这个环境变量直接 `electron .` 会登记，网页上的链接就指到开发版上了，要等正式应用下次启动才改回来）。测试仍会用系统剪贴板（复制 / 粘贴的用例），跑的那一两分钟里剪贴板内容会被换掉。
 - 改了默认表情包（`src/core/defaultPack.ts`、`src/core/publish.ts`、`src/core/subscription/`、`src/ui/defaultPack*.ts`、`electron/site.ts`）或网站（`site/`）：`pnpm e2e:pack` 只跑那一段（本地起一个网站，一个实例当管理员上传同步，另一个全新实例收提示并下载；`pnpm e2e:electron` 最后也会跑它），网站接口另有 `pnpm --dir site test`。测试启动的应用带 `EMOJI_DEFAULT_SOURCE=none`，不连线上的服务器。
 - 改了内置更新（`electron/updater.ts`、安装包配置、CI 发布的文件）还要跑 `pnpm e2e:update`：打两个带 E2E 标识的真实安装包装到 `.e2e-tmp` 下的临时目录，走完「应用内下载 → 静默安装 → 自动重启」，跑完自动卸载。它不碰 `release/` 和本机正式安装的程序（`D:\EmojiManager`），但期间别手动打开测试版。测试版的窗口同样在后台、也不连线上的默认表情包服务器（应用按产品名 / 可执行文件名认出自己是测试版，安装程序自动拉起的那一次带不上环境变量）。
-- 打包：`pnpm exec electron-builder --win nsis portable --config.directories.output=<临时目录>`，再把安装包拷到 `release/`（用户常开着 `release/` 里的程序，直接在 `release/` 打包会被文件锁挡住）。
+- 打包：`pnpm build` 之后 `node scripts/dist.mjs win --publish never --config.directories.output=<临时目录>`（安装版带默认表情包，约 505 MB；便携版不带；加 `--no-seed` 就都不带，打得快），再把安装包拷到 `release/`（用户常开着 `release/` 里的程序，直接在 `release/` 打包会被文件锁挡住）。直接调 `electron-builder` 打出来的不带默认表情包。
 - 安卓：`pnpm dist:android --dev` 打 apk 到 `release/`（文件名带 `-dev-日期`）。脚本自动用 `D:\Android\Android Studio\jbr`（JDK 21；系统 `JAVA_HOME` 是 17，编不了）和 `D:\Android\Sdk`，缺的 SDK 组件 Gradle 自动下载。签名密钥在 `G:\emoji-manager-keys\`（`android-release.jks` + `keystore.properties`，已复制一份到 `android/keystore.properties`，均不入库，丢了就不能覆盖安装了）。
 - 安卓真机 / 模拟器验证：`D:\Android\Sdk\platform-tools\adb.exe install -r <apk>`。本机有一个 Android 16 模拟器 `emoji36`（AVD 在 `D:\Android\avd`，启动要设 `ANDROID_AVD_HOME=D:/Android/avd`，`emulator -avd emoji36 -no-window -gpu swiftshader_indirect`，大约 1 分钟开机）。Git Bash 里 adb 的设备路径要加 `MSYS_NO_PATHCONV=1`，否则 `/sdcard/...` 会被改成 Windows 路径；`sdkmanager.bat` 的包名里有分号会被 cmd 拆开，用 `--package_file` 传。调试包（`--debug`）开了 WebView 调试，可以 `adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>` 后用 CDP 在页面里执行 JS（`.e2e-tmp/android-test/cdp.mjs` 是现成的小工具）；正式包不打日志。
 - 安卓上验证默认表情包：调试包里经 CDP 执行 `localStorage.setItem('emoji.defaultPack.source', 'http://10.0.2.2:<端口>')` 再重新加载页面，就改连本机起的测试网站（模拟器里 `10.0.2.2` 就是宿主机的 127.0.0.1；写 `none` 是关掉）。`.e2e-tmp/android-site.mjs`（起一个带两包五张图的测试网站）和 `.e2e-tmp/android-verify.mjs`（调试包走一遍认领 / 换固定编号 / 下载 / 落盘；正式签名包冒烟并核对签名）是 v1.6.0 发版前用过的脚本，不入库。`emoji36` 是调试版的系统（userdebug），系统会给每个应用的 WebView 都开调试口，正式包的进程里也看得到 `webview_devtools_remote_*`，不代表包可调试——要确认看 `adb shell run-as dev.lony.emojimanager id` 是不是被拒绝。换装签名不同的包（调试包 ↔ 正式包）要先 `adb uninstall`。
@@ -27,6 +27,18 @@
 - 服务器上放什么内容由用户自己决定：用应用里的「上传同步」或网站的 `/admin`。不要替用户往线上传表情；线上做验证只用临时数据，验完删掉。
 - XMM 往外发只有 250–350 KB/s（2026-12-01 两次实测：5 MB 用了 15–20 秒）：全套鸭牌 380 MB 一个人下完大约要二十多分钟，几个人同时下更慢，改下载相关的逻辑时别假设网速快。
 - `src/core/ids.ts` 的 `stableId`（默认表情包的分类 / 表情编号就是它算的）算法不能改：改了，已经装出去的设备上的编号就和新版本对不上，局域网同步会多出一套。`ids.test.ts` 里写死的两个期望值挂了，要改回算法而不是改期望值。
+
+## 安装包自带的默认表情包
+- Windows 安装版和 macOS 的安装包里带一份默认表情包（`resources/default-pack`：清单快照 `manifest.json` + `files/<内容的 sha256>.<格式>`），第一次打开直接装进资料库，不联网；便携版和安卓不带，照旧提示下载。应用这边的入口是 `src/ui/defaultPack.ts` 的 `importBundled`，同步引擎里是 `SyncDeps.seed` / `seedOnly`（`src/core/subscription/sync.ts`），主进程是 `seed:info` / `seed:copy`。
+- 图片不进 git 仓库：打成一个 zip 挂在 GitHub 的一个**预发布**发布页上，仓库里只有 `default-pack.lock.json`（去哪下、校验值、多少张）。`pnpm dist:win` / `pnpm dist:mac`（`scripts/dist.mjs`）打包前会跑 `node scripts/default-pack-seed.mjs fetch`，把它下载、校验、解压到 `.default-pack/`（不入库），再由 afterPack 钩子（`scripts/after-pack.cjs`，看环境变量 `EMOJI_BUNDLE_SEED=1`）放进包里。
+- 换一批内容（服务器上的默认表情包变了，想让新出的安装包带上新的）。这是把用户的图片公开放到 GitHub 上，**用户说了才做**：
+  1. `node --experimental-strip-types scripts/default-pack-seed.mjs make --library G:/emoji-data`：清单从线上只读拉取；图片优先从本机资料库里拷，对不上的才从服务器下载。
+  2. `node scripts/default-pack-seed.mjs pack`：生成 `release/default-pack-<日期>.zip`，更新 `default-pack.lock.json`。
+  3. `gh release create default-pack-<日期> release/default-pack-<日期>.zip --prerelease --latest=false --title … --notes …`。**必须是预发布**：已经发出去的应用检查更新用的是 GitHub 的“最新正式版”接口，资源包的发布页要是成了正式版，所有人的检查更新都会被它带偏。
+  4. 提交 lock 文件。旧的资源包发布页不要删（旧提交的 lock 还指着它，重新构建旧版本要用）。
+- 资料目录和安装目录在同一个盘时，装进资料库的表情文件是安装目录里那份的硬链接（macOS 是克隆），刚装好时不多占空间；应用升级之后安装目录里的那份会换成新文件，资料库里的就成了独立的一份（实测：升级后链接数从 2 变成 1，内容完好）。硬链接期间两处是同一份数据，所以资料目录里的表情文件不能原地改写（现在换图、写文件都是写新文件再改名）；以后要加原地改的功能，先把 `electron/main.ts` 的 `placeBundledFile` 改成复制。
+- 实测（2026-12-01，188 张 380 MB）：带表情的安装版 505 MB，打一个约两分半钟；第一次打开 5.5 秒内（含启动）装好；两个带表情的版本之间应用内升级只下 0.8 MB；内置更新在 `%LOCALAPPDATA%` 下留着做增量用的那份安装包也是 505 MB。
+- 测试：环境变量 `EMOJI_DEFAULT_PACK_SEED=<目录>` 让应用把那个目录当成安装包自带的内容（`none` = 没带，测试启动的应用默认是它）。`pnpm e2e:pack` 的最后一段测这套逻辑；`node scripts/e2e-update-install.mjs --seed`（可以先 `--seed --build-only` 打包，再 `--seed --no-build` 跑）带着真实的资源包测安装和升级，包大，一轮十几分钟。
 
 ## 环境
 - 直连 GitHub 经常超时：`gh` 用 `HTTPS_PROXY=http://127.0.0.1:7897`，本仓库已配置 `git config http.proxy`。

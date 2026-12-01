@@ -3,10 +3,12 @@
 //   A = 管理员：登录 → 把本机的分类“上传同步”到网站 → 本机的图按内容认领（不重复下载）
 //   B = 普通用户（全新的资料库）：启动后收到“有更新”的提示 → 下载 → 之后服务器一变就再提示
 // 可以单独跑：node scripts/e2e-default-pack.mjs [--no-build]；pnpm e2e:electron 最后也会跑它。
+// 最后一段另起几个实例测“安装包自带的默认表情包”（全新安装打开就有、自带的坏了改成下载、关掉功能的不装）。
 // 占用端口：8790（网站）、9333 / 9334（两个实例的调试端口）。
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Cdp, assertEq, captureTo, check, checkStayedInBackground, closeApp, findPage, launchApp, protocolHandler, results, sleep, startForegroundWatch } from './e2e-lib.mjs';
@@ -69,6 +71,9 @@ export async function runDefaultPackScenario({ root }) {
   let procB = null;
   let a = null;
   let b = null;
+  /** 后面“安装包自带的默认表情包”那一段另外启动的实例，和它用到的临时目录（收尾时一并清掉） */
+  const extraProcs = [];
+  const extraDirs = [];
   try {
     // ---- A：服务器还是空的
     a = await connect(PORT_A, 'A');
@@ -303,6 +308,144 @@ export async function runDefaultPackScenario({ root }) {
     // 重新启动 B：订阅和表情都在，来源仍是默认表情包
     const saved = JSON.parse(readFileSync(path.join(dirB, 'library', 'library.json'), 'utf8'));
     check('B 的资料落盘了：内置订阅和 6 张表情都在', saved.subscriptions.some((s) => s.id === 'default-pack' && s.builtin && s.flat) && saved.stickers.filter((s) => s.source?.subscriptionId === 'default-pack').length === 6);
+
+    // ---- 安装包自带的默认表情包（Windows 安装版、macOS 的包里带着一份）：用环境变量指给应用一个放着同样内容的目录
+    console.log('\n安装包自带的默认表情包');
+    /** 另起一个实例跑 fn，跑完正常退出并看主进程有没有报错（连不上服务器时网络请求的报错不算） */
+    const withInstance = async (label, dir, extraEnv, fn) => {
+      mkdirSync(dir, { recursive: true });
+      const proc = launchApp(root, dir, extraEnv, PORT_A);
+      extraProcs.push(proc);
+      const cdp = await connect(PORT_A, label);
+      await fn(cdp);
+      const code = await closeApp(cdp, proc);
+      const errs = proc.logs.join('').split('\n').filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l) && !/'net:(fetchText|download)': Error/.test(l));
+      check(`${label} 正常退出，主进程没有报错`, code === 0 && errs.length === 0, `${code} ${errs.slice(0, 2).join(' | ')}`);
+    };
+    const libOf = (cdp) =>
+      cdp.eval(`(() => { const s = window.__emojiStore.getState(); return { categories: s.categories.map((c) => ({ id: c.id, name: c.name, parentId: c.parentId ?? null })),
+        stickers: s.stickers.map((x) => ({ rid: x.source.remoteId ?? null, id: x.id, file: x.file, hash: x.hash ?? null, name: x.name })) }; })()`);
+    const pathIds = (categories) => {
+      const byId = new Map(categories.map((c) => [c.id, c]));
+      const out = {};
+      for (const c of categories) {
+        const segs = [];
+        for (let x = c; x; x = byId.get(x.parentId)) segs.unshift(x.name);
+        out[segs.join(' / ')] = c.id;
+      }
+      return out;
+    };
+    const toasts = (cdp) => cdp.eval('window.__uiStore.getState().toasts.map((t) => t.message)');
+    const nlinks = (dir, stickers) => [...new Set(stickers.map((x) => statSync(path.join(dir, 'library', x.file)).nlink))].sort().join('/');
+    const intact = (dir, stickers) => stickers.every((x) => x.hash && sha256(readFileSync(path.join(dir, 'library', x.file))) === x.hash);
+    /** 直接往网站上的某个表情包里加一张图（相当于管理员之后又上传了新的） */
+    const addToSite = async (packPath, file) => {
+      const login = await (await fetch(`${source}/api/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: PASSWORD, token: true }) })).json();
+      const packId = sitePacks().find((p) => p.path === packPath).id;
+      const boundary = `----e2e${Date.now()}`;
+      const payload = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="meta"\r\n\r\n${JSON.stringify({ name: file.replace(/\.[a-z]+$/, ''), tags: [] })}\r\n`),
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file}"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+        img(file),
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]);
+      const res = await fetch(`${source}/api/packs/${packId}/stickers`, { method: 'POST', headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, authorization: `Bearer ${login.token}` }, body: payload });
+      return res.status;
+    };
+
+    // 用打包前准备内容的同一个脚本，从（本地的）网站生成一份：清单快照 + 按内容哈希命名的图片。
+    // 网站就跑在这个进程里，所以不能用“同步等待”的方式调脚本（会把网站一起卡住）
+    const runNode = (args) =>
+      new Promise((resolve) => execFile(process.execPath, args, { cwd: root, encoding: 'utf8' }, (err, stdout, stderr) => resolve({ status: err ? (err.code ?? 1) : 0, stdout, stderr })));
+    const seedDir = path.join(base, 'seed');
+    const made = await runNode(['--experimental-strip-types', '--no-warnings', path.join('scripts', 'default-pack-seed.mjs'), 'make', '--source', source, '--dir', seedDir]);
+    const online = sitePacks();
+    const total = online.reduce((n, p) => n + p.stickers.length, 0);
+    const seedFiles = existsSync(path.join(seedDir, 'files')) ? readdirSync(path.join(seedDir, 'files')).sort() : [];
+    check(
+      '从网站生成一份自带内容：清单快照 + 按内容哈希命名的图片',
+      made.status === 0 && existsSync(path.join(seedDir, 'manifest.json')) && seedFiles.length === total && seedFiles.every((f) => sha256(readFileSync(path.join(seedDir, 'files', f))) === f.slice(0, 64)),
+      `${seedFiles.length} 个文件 ${(made.stderr || '').trim().split('\n').pop()}`,
+    );
+    const verified = await runNode([path.join('scripts', 'default-pack-seed.mjs'), 'verify', '--dir', seedDir]);
+    check('核对脚本认可这份内容', verified.status === 0, (verified.stdout + verified.stderr).trim().split('\n').pop());
+
+    // C：全新安装、带着自带内容。打开就有，一张都不用下；编号、文件名和 B（从服务器下载的）一模一样
+    const dirC = path.join(base, 'c');
+    const hitsBefore = imageHits.length;
+    await withInstance('C', dirC, { ...env, EMOJI_DEFAULT_PACK_SEED: seedDir }, async (c) => {
+      await c.waitFor(`(() => { const s = window.__defaultPackStore.getState(); return !s.importing && window.__emojiStore.getState().stickers.length === ${total} ? 1 : 0; })()`, 8000, 'C 装好自带的表情');
+      const res = (await packStore(c)).lastResult;
+      check(`全新安装：自带的 ${total} 张直接装好，没有下载任何图片`, !!res && res.added === total && res.bundled === total && res.failed === 0 && imageHits.length === hitsBefore, JSON.stringify(res));
+      const shown = await toasts(c);
+      check('冒泡告诉用户已经装好，没有弹“要不要下载”的对话框', shown.some((m) => new RegExp(`默认表情包已经装好：${total} 张`).test(m)) && (await c.eval('window.__uiStore.getState().dialog.kind')) === 'none', shown.join(' | '));
+      const snap = await snapshot(c);
+      check('分类层级、每个分类里的表情和服务器上一样', snap.fromPack === total && online.every((p) => JSON.stringify(snap.cats[p.path]) === JSON.stringify(p.stickers.map((s) => s.name).sort())), JSON.stringify(snap.cats));
+      const libC = await libOf(c);
+      const fromB = saved.stickers.filter((s) => s.source?.subscriptionId === 'default-pack');
+      const sameStickers = fromB.every((s) => libC.stickers.some((x) => x.rid === s.source.remoteId && x.id === s.id && x.file === s.file));
+      const pathsB = pathIds(saved.categories);
+      const pathsC = pathIds(libC.categories);
+      const shared = Object.keys(pathsC).filter((p) => pathsB[p] !== undefined);
+      check('表情编号、文件名、分类编号和从服务器下载的那台（B）一模一样', sameStickers && shared.length >= 3 && shared.every((p) => pathsB[p] === pathsC[p]), `对上的表情 ${fromB.length} 张、分类 ${shared.length} 个`);
+      check('和安装包里的是同一份数据（硬链接，不多占空间），内容完好', nlinks(dirC, libC.stickers) === '2' && intact(dirC, libC.stickers), `链接数 ${nlinks(dirC, libC.stickers)}`);
+      await screenshot(c, 'pack-bundled.png');
+      // 启动 6 秒后第一次问服务器：没有差异
+      await c.waitFor('window.__defaultPackStore.getState().checkedAt ? 1 : 0', 20000, 'C 第一次联网检查');
+      await idle(c, 'C 空闲');
+      const pv = (await packStore(c)).preview;
+      check('联网后和服务器比对：没有差异，还是一张没下', !!pv && pv.added + pv.replaced + pv.removed + pv.quiet === 0 && pv.total === total && imageHits.length === hitsBefore, JSON.stringify(pv));
+      // 服务器上之后多了一张：只下这一张
+      assertEq('往网站上再加一张', await addToSite(online.find((p) => p.path.endsWith(' / B')).path, 'dog-sleepy.gif'), 200);
+      await c.eval("window.__defaultPackActions.checkDefaultPack('auto')");
+      await idle(c, 'C 再检查');
+      const pv2 = (await packStore(c)).preview;
+      const rc = await c.eval('window.__defaultPackActions.updateDefaultPack()');
+      check('服务器上多出来的那一张：提示更新，只下载这一张', pv2.added === 1 && !!rc && rc.added === 1 && rc.failed === 0 && !rc.bundled && imageHits.length === hitsBefore + 1, JSON.stringify({ preview: pv2, result: rc }));
+    });
+
+    // E：自带的内容坏了一张、少了一张（放在系统临时目录，多半和资料目录不在一个盘）：能用的照装，其余的改成下载
+    const seedBad = path.join(os.tmpdir(), `emoji-e2e-seed-${Date.now()}`);
+    extraDirs.push(seedBad);
+    cpSync(seedDir, seedBad, { recursive: true });
+    const [brokenFile, missingFile] = seedFiles;
+    writeFileSync(path.join(seedBad, 'files', brokenFile), Buffer.from('这个文件坏了'));
+    rmSync(path.join(seedBad, 'files', missingFile));
+    const dirE = path.join(base, 'e');
+    const crossDisk = path.parse(seedBad).root.toLowerCase() !== path.parse(dirE).root.toLowerCase();
+    const hitsE = imageHits.length;
+    await withInstance('E', dirE, { ...env, EMOJI_DEFAULT_PACK_SEED: seedBad }, async (e) => {
+      await e.waitFor(`(() => { const s = window.__defaultPackStore.getState(); return !s.importing && window.__emojiStore.getState().stickers.length === ${total - 2} ? 1 : 0; })()`, 8000, 'E 装好能用的那些');
+      const libE = await libOf(e);
+      check(`自带的坏了一张、少了一张：其余 ${total - 2} 张照装，坏的不收`, libE.stickers.length === total - 2 && intact(dirE, libE.stickers) && imageHits.length === hitsE && readdirSync(path.join(dirE, 'library', 'stickers')).length === total - 2, `${libE.stickers.length} 张`);
+      check(crossDisk ? '安装包和资料目录不在一个盘：改成复制' : '安装包和资料目录在一个盘：硬链接', nlinks(dirE, libE.stickers) === (crossDisk ? '1' : '2'), `链接数 ${nlinks(dirE, libE.stickers)}`);
+      // 第一次问服务器：缺的两张要下载（外加后来多出来的那一张），照常提示
+      await e.waitFor('window.__defaultPackStore.getState().checkedAt ? 1 : 0', 20000, 'E 第一次联网检查');
+      await idle(e, 'E 空闲');
+      const pv = (await packStore(e)).preview;
+      check('联网后提示还差的：少的那张和服务器上新加的那张要下载', !!pv && pv.added === 2 && pv.removed === 0, JSON.stringify(pv));
+      const re = await e.eval('window.__defaultPackActions.updateDefaultPack()');
+      const after = await libOf(e);
+      check('下载更新：坏的那张也改成从服务器下，最后一张不少、内容都对', !!re && re.added === 3 && re.failed === 0 && after.stickers.length === total + 1 && intact(dirE, after.stickers) && imageHits.length === hitsE + 3, JSON.stringify(re));
+    });
+
+    // F：在设置里关掉了默认表情包的人不装；重新打开就马上装上，这时连不上服务器也没关系
+    const dirF = path.join(base, 'f');
+    const offline = { EMOJI_DEFAULT_SOURCE: 'http://127.0.0.1:8793' }; // 这个端口没人听
+    await withInstance('F（第一次启动）', dirF, offline, async (f) => {
+      await f.eval('window.__emojiStore.getState().updateSettings({ defaultPack: false })');
+      await sleep(800);
+    });
+    await withInstance('F', dirF, { ...offline, EMOJI_DEFAULT_PACK_SEED: seedDir }, async (f) => {
+      await sleep(2500);
+      const off = await libOf(f);
+      check('在设置里关掉了默认表情包：自带的也不装', off.stickers.length === 0 && off.categories.length === 0, `${off.stickers.length} 张`);
+      await f.eval('window.__emojiStore.getState().updateSettings({ defaultPack: true })');
+      await f.waitFor(`window.__emojiStore.getState().stickers.length === ${total} ? 1 : 0`, 8000, 'F 重新打开后装好');
+      await idle(f, 'F 空闲');
+      const on = await libOf(f);
+      check(`重新打开：连不上服务器也马上装好了自带的 ${total} 张`, on.stickers.length === total && intact(dirF, on.stickers) && !!(await packStore(f)).error, (await toasts(f)).join(' | '));
+    });
   } catch (e) {
     results.failures++;
     console.error('\n默认表情包测试中断：', e.message);
@@ -310,10 +453,11 @@ export async function runDefaultPackScenario({ root }) {
     if (procB) console.error('--- B 的输出 ---\n' + procB.logs.join('').slice(-2500));
   } finally {
     for (const c of [a, b]) c?.close();
-    for (const p of [procA, procB]) if (p && p.child.exitCode === null) p.child.kill();
+    for (const p of [procA, procB, ...extraProcs]) if (p && p.child.exitCode === null) p.child.kill();
     await site.close().catch(() => undefined);
     await sleep(300);
     rmSync(siteData, { recursive: true, force: true });
+    for (const d of extraDirs) rmSync(d, { recursive: true, force: true });
   }
 }
 

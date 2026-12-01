@@ -49,6 +49,14 @@ export interface DownloadResult {
   sha256?: string;
 }
 
+/** 安装包自带的一份默认表情包（Windows 安装版、macOS 的安装包里带着；便携版、手机、浏览器没有） */
+export interface BundledPack {
+  /** 清单快照的文本（和表情包网站 /manifest.json 一样的格式） */
+  manifest: string;
+  /** 自带的图片：内容的 sha256 → 格式、大小 */
+  files: Record<string, { ext: string; size: number }>;
+}
+
 export interface FetchBytesResult {
   bytes: Uint8Array;
   contentType: string | null;
@@ -298,6 +306,13 @@ export interface Platform {
   // —— 网络 ——
   fetchText(url: string, timeoutMs?: number): Promise<FetchTextResult>;
   download(url: string, rel: string, timeoutMs?: number): Promise<DownloadResult>;
+  /** 安装包自带的默认表情包；这种运行方式没带时返回 null */
+  bundledPack(): Promise<BundledPack | null>;
+  /**
+   * 把自带的某张图（按内容哈希）放到数据目录的 rel 下：同一个盘上是硬链接或克隆（不多占空间），否则复制。
+   * 返回放过去的内容的大小和 sha256
+   */
+  copyBundled(hash: string, rel: string): Promise<{ size: number; sha256: string }>;
   /** 把一个 http(s) 地址的内容读进内存（导入从网页复制 / 拖来的图片） */
   fetchBytes(url: string, timeoutMs?: number): Promise<FetchBytesResult>;
   /** 向表情包网站发一个 JSON 请求（管理员登录、整理表情包）；不带 cookie。先看 capabilities.sitePublish */

@@ -7,6 +7,9 @@ release/
 .DS_Store
 Thumbs.db
 .e2e-tmp/
+# 安装包自带的默认表情包（几百 MB 的图片，按 default-pack.lock.json 下载，见 scripts/default-pack-seed.mjs）
+.default-pack/
+.default-pack.download/
 site/data/
 site/data-dev/
 site/node_modules/

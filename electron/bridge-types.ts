@@ -1,4 +1,5 @@
 import type {
+  BundledPack,
   DesktopSettings,
   DownloadResult,
   FetchBytesResult,
@@ -55,6 +56,9 @@ export interface EmojiBridge {
   exists(rel: string): Promise<boolean>;
   fetchText(url: string, timeoutMs: number): Promise<FetchTextResult>;
   download(url: string, rel: string, timeoutMs: number): Promise<DownloadResult>;
+  /** 安装包自带的默认表情包（没带返回 null）；把其中一张图放进资料目录 */
+  bundledPack(): Promise<BundledPack | null>;
+  copyBundled(hash: string, rel: string): Promise<{ size: number; sha256: string }>;
   fetchBytes(url: string, timeoutMs: number): Promise<FetchBytesResult>;
   /** 表情包网站的管理接口：带令牌的 JSON 请求、上传资料目录里的一张图片 */
   siteRequest(req: SiteRequest): Promise<SiteResult>;

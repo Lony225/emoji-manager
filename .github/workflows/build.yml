@@ -31,10 +31,13 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm samples
+      # dist:win / dist:mac 会先按 default-pack.lock.json 下载安装包自带的默认表情包（几百 MB，挂在一个预发布的发布页上），
+      # 校验后放进 Windows 安装版和 macOS 的包里（便携版不带），见 scripts/dist.mjs
       - run: pnpm ${{ matrix.script }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
-      # latest.yml（安装包的校验值）和 .exe.blockmap（增量下载）是 Windows 安装版内置更新要读的，随 Release 一起发布
+      # latest.yml（安装包的校验值）和 .exe.blockmap（增量下载）是 Windows 安装版内置更新要读的，随 Release 一起发布。
+      # 安装包里主要是已经压缩过的图片：上传时不再压一遍（白费时间）；普通推送的产物只留几天
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.os }}
@@ -45,6 +48,8 @@ jobs:
             release/*.dmg
             release/*.zip
           if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
 
   # 安卓包必须用正式的发布密钥签名（调试签名的包不能和正式包互相覆盖安装），密钥放在仓库 secrets 里：
   #   ANDROID_KEYSTORE_BASE64（jks 文件的 base64）、ANDROID_KEYSTORE_PASSWORD、ANDROID_KEY_ALIAS、ANDROID_KEY_PASSWORD

@@ -18,6 +18,9 @@ extraResources:
     filter:
       - '*.node'
 asar: true
+# 安装包自带的默认表情包：EMOJI_BUNDLE_SEED=1 时由这个钩子把 .default-pack/ 放进 resources/default-pack。
+# 哪些包带由 scripts/dist.mjs 决定（Windows 安装版、macOS 带，便携版不带）；直接调 electron-builder 默认不带
+afterPack: scripts/after-pack.cjs
 # 网页“一键导入”用的协议：emojimanager://subscribe?url=…
 protocols:
   - name: Emoji Manager

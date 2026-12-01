@@ -78,11 +78,13 @@ export function installDefaultPack(): void {
   useDefaultPackStore.getState().patch({ source, admin: loadAdminSession(source) });
   if (!source) return;
   ensureSubscription();
+  // 安装包里自带了默认表情包、这台设备还没有：马上装上（不联网）。装完再去问服务器有没有比安装包里更新的
+  const bundled = importBundled();
   // 在设置里重新打开：马上补上订阅并查一次
   useLibraryStore.subscribe((s, prev) => {
     if (s.settings.defaultPack && !prev.settings.defaultPack) void checkDefaultPack('manual');
   });
-  setTimeout(() => void checkDefaultPack('startup'), FIRST_CHECK_MS);
+  setTimeout(() => void bundled.then(() => checkDefaultPack('startup')), FIRST_CHECK_MS);
   setInterval(() => void checkDefaultPack('auto'), CHECK_EVERY_MS);
   // 回到前台时再查：从现在算起，启动后的第一次检查由上面的定时器来做（它会弹窗），不让“窗口刚获得焦点”抢在前面
   lastAttemptAt = Date.now();
@@ -110,7 +112,9 @@ export async function checkDefaultPack(mode: 'startup' | 'auto' | 'manual' = 'au
   if (store.checking || store.updating || store.publish.running || lib.syncStatus[DEFAULT_PACK_ID]?.running) return;
   ensureSubscription();
   lastAttemptAt = Date.now();
-  store.patch({ checking: true });
+  // 安装包自带的还没装过（比如刚在设置里重新打开）：先装上，下面再和服务器比对差异
+  await importBundled();
+  useDefaultPackStore.getState().patch({ checking: true });
   let preview: SyncPreview;
   try {
     preview = await useLibraryStore.getState().previewSubscription(DEFAULT_PACK_ID);
@@ -184,6 +188,42 @@ function followMovedCategories(moved: Record<string, string>): void {
   }
   const prefs = loadPublishPrefs();
   if (prefs.rootId && moved[prefs.rootId]) savePublishPrefs(moved[prefs.rootId], prefs.prune);
+}
+
+/**
+ * 安装包自带了一份默认表情包（Windows 安装版、macOS），而这台设备还从没同步成功过、手里也没有它的任何表情：
+ * 把自带的直接装进资料库——不联网；资料目录和安装目录在同一个盘上是硬链接，一眨眼的事。
+ * 分类、编号和从服务器下载的一模一样，之后联网的检查只需要补安装包之后才有的差异。
+ * 返回装了多少张；没带、不满足条件、用不上时返回 0。
+ */
+export async function importBundled(): Promise<number> {
+  const store = useDefaultPackStore.getState();
+  const before = useLibraryStore.getState();
+  if (!store.source || platform.windowRole !== 'main' || before.saveBlocked || !before.settings.defaultPack) return 0;
+  if (store.checking || store.updating || store.publish.running || before.syncStatus[DEFAULT_PACK_ID]?.running) return 0;
+  ensureSubscription();
+  const lib = useLibraryStore.getState();
+  const sub = lib.subscriptions.find((s) => s.id === DEFAULT_PACK_ID);
+  // 同步成功过、或者手里已经有它的表情（比如从别的设备经局域网同步来的）：以服务器为准，不拿安装包里可能已经过时的那份去套
+  if (!sub || sub.lastSuccessAt) return 0;
+  if (lib.stickers.some((s) => s.source.type === 'subscription' && s.source.subscriptionId === DEFAULT_PACK_ID)) return 0;
+  if (!(await platform.bundledPack().catch(() => null))) return 0;
+  useDefaultPackStore.getState().patch({ updating: true, importing: true });
+  try {
+    const result = await useLibraryStore.getState().syncSubscription(DEFAULT_PACK_ID, { onMoved: followMovedCategories, bundledOnly: true });
+    const n = result.added + result.claimed;
+    if (n > 0) {
+      useDefaultPackStore.getState().patch({ lastResult: result });
+      useUiStore.getState().toast(`默认表情包已经装好：${n} 张（安装包里自带的，不用下载）`, 'success');
+    }
+    return n;
+  } catch (e) {
+    // 装不上不要紧：接下来照常问服务器，该下载的会提示下载
+    console.warn('装入安装包自带的默认表情包失败', e);
+    return 0;
+  } finally {
+    useDefaultPackStore.getState().patch({ updating: false, importing: false });
+  }
 }
 
 /** 下载更新（就是把默认表情包这条订阅同步一次）。silent：不冒泡提示（自动做掉的小改动） */

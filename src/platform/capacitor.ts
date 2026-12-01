@@ -259,6 +259,12 @@ export function createCapacitorPlatform(): Platform {
       return { size: bytes.length, contentType, ...(/^[0-9a-f]{64}$/.test(sha256) ? { sha256 } : {}) };
     },
     fetchBytes: (url, timeoutMs = 20000) => getBytes(url, timeoutMs),
+    async bundledPack() {
+      return null;
+    },
+    async copyBundled() {
+      throw new Error('手机版的安装包里没有自带的表情');
+    },
     async siteRequest() {
       throw new Error('手机上不支持管理员上传，请用桌面版');
     },
