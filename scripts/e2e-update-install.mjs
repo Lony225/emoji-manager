@@ -179,6 +179,8 @@ async function launchInstalled({ bare = false } = {}) {
 
 /** 最近一次启动应用的时刻（--seed 时量“从启动到自带的表情装好”要多久） */
 let spawnedAt = 0;
+/** --seed：升级之前资料库里默认表情的文件（[相对路径, 内容哈希]），升级后拿它核对链接数和内容 */
+let filesBeforeUpgrade = null;
 
 /** --seed：资料库里默认表情包的情况（张数、每个文件的路径和内容哈希、装入的结果） */
 async function bundledState(cdp) {
@@ -273,6 +275,7 @@ try {
     const st = await bundledState(cdp);
     check(`第一次打开就装好了自带的 ${seedLock.stickers} 张，没有联网`, st.n === seedLock.stickers && st.all === seedLock.stickers && st.lastResult?.bundled === seedLock.stickers && st.lastResult.failed === 0, `${JSON.stringify(st.lastResult)}；从启动到装好不超过 ${took} 秒`);
     check('和安装目录里的是同一份数据（同一个盘：硬链接，不多占空间），内容完好', linkCounts(st.files) === '2' && filesIntact(st.files), `链接数 ${linkCounts(st.files)}`);
+    filesBeforeUpgrade = st.files;
   }
   // 留一条设置，装完后核对数据没丢
   await cdp.eval("window.__emojiStore.getState().updateSettings({ gridSize: 'small' })");
@@ -297,6 +300,11 @@ try {
   // 这是整条链路最关键的一步：安装程序真的把安装目录升级成了新版
   await waitUntil(() => exeVersion(exe) === newVersion, seedMode ? 300000 : 120000, '安装目录变成新版');
   check('静默安装把安装目录升级成了新版', true, `版本 ${exeVersion(exe)}`);
+  if (seedMode && filesBeforeUpgrade) {
+    // 升级把安装目录里自带的文件删掉重建了：这一刻资料库里的表情文件不再和它们共用存储，各占各的（新版启动后会重新共用）
+    const links = linkCounts(filesBeforeUpgrade);
+    check('升级刚装完：资料库里的表情文件成了独立的一份（升级没有牵连到它们）', links === '1', `链接数 ${links}`);
+  }
   // 安装程序装完会（经资源管理器 ShellExecute）拉起新版。自动化会话里没有资源管理器代为启动，这里只作提示、不算失败；
   // 真实桌面上用户能看到应用自动打开。无论有没有自动拉起，都按下面手动启动一次核对升级结果。
   const relaunched = await waitUntil(() => isRunning(), 30000, '新版自动启动').catch(() => false);
@@ -310,6 +318,13 @@ try {
     // 升级时安装目录里的文件被换掉了：资料库里和它们硬链接着的表情文件不能受牵连，也不该再导入一遍
     const st = await bundledState(cdp);
     check(`升级之后 ${seedLock.stickers} 张都还在，文件内容完好，没有重复导入`, st.n === seedLock.stickers && st.all === seedLock.stickers && filesIntact(st.files), `${st.all} 张，链接数 ${linkCounts(st.files)}`);
+    // 新版启动、默认表情包检查完之后，会自己把这些文件重新指回安装目录里的那份（升级时那边换成了新写的文件），不再多占一份
+    const t1 = Date.now();
+    const relinked = await waitUntil(() => linkCounts(st.files) === '2', 90000, '升级后重新共用存储').then(
+      () => true,
+      () => false,
+    );
+    check('升级之后自动重新和安装目录共用存储（不再多占一份），内容完好', relinked && filesIntact(st.files), `链接数 ${linkCounts(st.files)}，启动后约 ${((Date.now() - spawnedAt) / 1000).toFixed(0)} 秒内完成（等了 ${((Date.now() - t1) / 1000).toFixed(0)} 秒）`);
   }
   check('新版启动后状态为空闲（没有待装的更新）', (await cdp.eval('window.emojiBridge.updateState().then(s => s.phase)')) === 'idle');
   await quitApp(cdp);

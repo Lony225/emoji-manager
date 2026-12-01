@@ -84,7 +84,14 @@ export function installDefaultPack(): void {
   useLibraryStore.subscribe((s, prev) => {
     if (s.settings.defaultPack && !prev.settings.defaultPack) void checkDefaultPack('manual');
   });
-  setTimeout(() => void bundled.then(() => checkDefaultPack('startup')), FIRST_CHECK_MS);
+  setTimeout(() => {
+    void (async () => {
+      await bundled;
+      await checkDefaultPack('startup').catch(() => undefined);
+      // 应用升级过的话，这时候把默认表情重新和安装目录共用存储（见 relinkBundled）
+      await relinkBundled().catch(() => undefined);
+    })();
+  }, FIRST_CHECK_MS);
   setInterval(() => void checkDefaultPack('auto'), CHECK_EVERY_MS);
   // 回到前台时再查：从现在算起，启动后的第一次检查由上面的定时器来做（它会弹窗），不让“窗口刚获得焦点”抢在前面
   lastAttemptAt = Date.now();
@@ -224,6 +231,39 @@ export async function importBundled(): Promise<number> {
   } finally {
     useDefaultPackStore.getState().patch({ updating: false, importing: false });
   }
+}
+
+/**
+ * 应用升级之后，安装目录里自带的默认表情是新写的一份，资料库里原来和它们共用存储的文件就成了独立的一份（多占几百 MB）。
+ * 这里把内容相同的那些重新指回安装目录里的文件，空间就腾出来了。资料目录和安装目录在同一个盘上才做得成（macOS 不做）；
+ * 每一张都由主进程核对两边内容确实相同之后才替换。每次启动、默认表情包检查完之后做一遍：已经共用着的只是看一眼，很快。
+ * 悄悄做，不提示。返回这次换了多少张、腾出多少字节。
+ */
+export async function relinkBundled(): Promise<{ linked: number; bytes: number }> {
+  const done = { linked: 0, bytes: 0 };
+  if (platform.windowRole !== 'main') return done;
+  const pack = await platform.bundledPack().catch(() => null);
+  if (!pack) return done;
+  const busy = () => {
+    const s = useDefaultPackStore.getState();
+    return s.checking || s.updating || !!useLibraryStore.getState().syncStatus[DEFAULT_PACK_ID]?.running;
+  };
+  for (const s of useLibraryStore.getState().stickers) {
+    // 正在检查 / 同步的时候不碰文件（那边可能正要换图、删图）：这次就到这，下次启动接着做
+    if (busy()) break;
+    if (s.source.type !== 'subscription' || s.source.subscriptionId !== DEFAULT_PACK_ID) continue;
+    const hash = contentHash(s);
+    const meta = hash ? pack.files[hash] : undefined;
+    if (!hash || !meta) continue;
+    const r = await platform.relinkBundled(hash, s.file).catch(() => 'busy' as const);
+    if (r === 'unsupported') break; // 不在一个盘上（或者这个系统做不了）：后面的也一样，不用再试
+    if (r === 'linked') {
+      done.linked++;
+      done.bytes += meta.size;
+    }
+  }
+  if (done.linked > 0) console.info(`默认表情包：${done.linked} 张重新和安装目录共用存储，腾出 ${formatBytes(done.bytes)}`);
+  return done;
 }
 
 /** 下载更新（就是把默认表情包这条订阅同步一次）。silent：不冒泡提示（自动做掉的小改动） */

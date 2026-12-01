@@ -265,6 +265,9 @@ export function createCapacitorPlatform(): Platform {
     async copyBundled() {
       throw new Error('手机版的安装包里没有自带的表情');
     },
+    async relinkBundled() {
+      return 'unsupported';
+    },
     async siteRequest() {
       throw new Error('手机上不支持管理员上传，请用桌面版');
     },

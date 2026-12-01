@@ -27,7 +27,7 @@ import { registerMemeIpc, stopWorker as stopMemeWorker } from './memes';
 import { defaultDeviceName, LanService } from './lan';
 import { BuiltinUpdater, builtinUpdatesAvailable } from './updater';
 import { createSiteClient, defaultSourceFromEnv } from './site';
-import type { BundledPack, LanConfig, LanTarget, SiteRequest, SiteUpload, UpdateDownloadRequest } from '../src/platform/types';
+import type { BundledPack, LanConfig, LanTarget, RelinkResult, SiteRequest, SiteUpload, UpdateDownloadRequest } from '../src/platform/types';
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const MAX_DOWNLOAD = 100 * 1024 * 1024;
@@ -280,6 +280,61 @@ async function placeBundledFile(src: string, dst: string): Promise<void> {
     await fsp.link(src, dst);
   } catch {
     await fsp.copyFile(src, dst);
+  }
+}
+
+/**
+ * 把资料目录里的一张图重新指回安装包自带的那一份（硬链接），腾出重复占用的空间。
+ * 应用升级时安装目录里的文件是删掉重建的，原来和它们共用存储的表情文件就成了独立的一份，两边各占几百 MB。
+ *
+ * 换之前把两边的内容都读一遍：安装目录里那份没坏、资料库里这份也确实还是这张图（没被别的程序改过），才动手。
+ * 换法是先在旁边建好一个指向自带文件的链接，再改名顶替原文件——任何一步不成都保持原样。
+ * macOS 不处理：那边是克隆出来的两份文件，看不出还共不共用，也没法在真机上验证。
+ */
+async function relinkBundledFile(hash: unknown, rel: unknown): Promise<RelinkResult> {
+  if (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)) throw new Error('无效的内容哈希');
+  if (typeof rel !== 'string' || !/^stickers\/[^/\\]+$/.test(rel)) throw new Error('只能处理表情目录里的文件');
+  if (process.platform === 'darwin') return 'unsupported';
+  const dir = bundledPackDir();
+  const meta = (await (bundledPack ??= readBundledPack()))?.files[hash];
+  if (!dir || !meta) return 'different';
+  const src = path.join(dir, 'files', `${hash}.${meta.ext}`);
+  const dst = safeJoin(rel);
+  /** 两个文件是不是已经是同一份数据；哪边不在了返回 null */
+  const compare = async (): Promise<'same' | 'apart' | 'elsewhere' | 'mismatch' | null> => {
+    try {
+      const [a, b] = await Promise.all([fsp.stat(src, { bigint: true }), fsp.stat(dst, { bigint: true })]);
+      if (a.dev !== b.dev) return 'elsewhere';
+      if (a.ino === b.ino) return 'same';
+      return a.size === b.size ? 'apart' : 'mismatch';
+    } catch {
+      return null;
+    }
+  };
+  const before = await compare();
+  if (before === 'same') return 'same';
+  if (before === 'elsewhere') return 'unsupported'; // 不在一个盘上，建不了硬链接
+  if (before !== 'apart') return 'different';
+  const tmp = `${dst}.relink`;
+  await fsp.rm(tmp, { force: true }).catch(() => undefined);
+  try {
+    await fsp.link(src, tmp);
+  } catch {
+    return 'unsupported'; // 文件系统不支持硬链接，或者没有权限
+  }
+  try {
+    const [seed, mine] = await Promise.all([hashFile(tmp), hashFile(dst)]);
+    if (seed.sha256 !== hash || mine.sha256 !== hash) return 'different';
+    // 读内容的这会儿文件可能被删了、换了（同步、用户删除）：动手前再确认一次它还是刚才那个
+    if ((await compare()) !== 'apart') return 'different';
+    try {
+      await fsp.rename(tmp, dst);
+    } catch {
+      return 'busy'; // 正被别的程序占着，下次启动再试
+    }
+    return 'linked';
+  } finally {
+    await fsp.rm(tmp, { force: true }).catch(() => undefined);
   }
 }
 
@@ -1092,6 +1147,8 @@ function registerIpc(): void {
       throw e;
     }
   });
+
+  ipcMain.handle('seed:relink', async (_e, hash: unknown, rel: unknown) => relinkBundledFile(hash, rel));
 
   ipcMain.handle('net:fetchBytes', async (_e, url: string, timeoutMs = 20000) => {
     assertHttpUrl(url);

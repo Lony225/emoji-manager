@@ -206,6 +206,9 @@ export function createWebPlatform(): Platform {
     async copyBundled() {
       throw new Error('浏览器版没有自带的表情');
     },
+    async relinkBundled() {
+      return 'unsupported';
+    },
     async siteRequest() {
       throw new Error('浏览器版不支持管理员上传，请用桌面版');
     },

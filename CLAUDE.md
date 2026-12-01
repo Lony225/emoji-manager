@@ -36,7 +36,7 @@
   2. `node scripts/default-pack-seed.mjs pack`：生成 `release/default-pack-<日期>.zip`，更新 `default-pack.lock.json`。
   3. `gh release create default-pack-<日期> release/default-pack-<日期>.zip --prerelease --latest=false --title … --notes …`。**必须是预发布**：已经发出去的应用检查更新用的是 GitHub 的“最新正式版”接口，资源包的发布页要是成了正式版，所有人的检查更新都会被它带偏。
   4. 提交 lock 文件。旧的资源包发布页不要删（旧提交的 lock 还指着它，重新构建旧版本要用）。
-- 资料目录和安装目录在同一个盘时，装进资料库的表情文件是安装目录里那份的硬链接（macOS 是克隆），刚装好时不多占空间；应用升级之后安装目录里的那份会换成新文件，资料库里的就成了独立的一份（实测：升级后链接数从 2 变成 1，内容完好）。硬链接期间两处是同一份数据，所以资料目录里的表情文件不能原地改写（现在换图、写文件都是写新文件再改名）；以后要加原地改的功能，先把 `electron/main.ts` 的 `placeBundledFile` 改成复制。
+- 资料目录和安装目录在同一个盘时，装进资料库的表情文件是安装目录里那份的硬链接（macOS 是克隆），不多占空间。应用升级时安装目录里的那份会换成新写的文件，资料库里的就成了独立的一份；所以每次启动、默认表情包检查完之后，`relinkBundled`（`src/ui/defaultPack.ts`，主进程是 `seed:relink` / `relinkBundledFile`）会把内容相同的重新指回去：两边内容都核对过才换，换法是先在旁边建好链接再改名顶替（macOS 不做）。硬链接期间两处是同一份数据，所以资料目录里的表情文件不能原地改写（现在换图、写文件都是写新文件再改名）；以后要加原地改的功能，先把 `electron/main.ts` 的 `placeBundledFile` 改成复制、并去掉重新共用。
 - 实测（2026-12-01，188 张 380 MB）：带表情的安装版 505 MB，打一个约两分半钟；第一次打开 5.5 秒内（含启动）装好；两个带表情的版本之间应用内升级只下 0.8 MB；内置更新在 `%LOCALAPPDATA%` 下留着做增量用的那份安装包也是 505 MB。
 - 测试：环境变量 `EMOJI_DEFAULT_PACK_SEED=<目录>` 让应用把那个目录当成安装包自带的内容（`none` = 没带，测试启动的应用默认是它）。`pnpm e2e:pack` 的最后一段测这套逻辑；`node scripts/e2e-update-install.mjs --seed`（可以先 `--seed --build-only` 打包，再 `--seed --no-build` 跑）带着真实的资源包测安装和升级，包大，一轮十几分钟。
 

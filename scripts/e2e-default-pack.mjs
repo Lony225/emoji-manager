@@ -402,6 +402,28 @@ export async function runDefaultPackScenario({ root }) {
       const pv2 = (await packStore(c)).preview;
       const rc = await c.eval('window.__defaultPackActions.updateDefaultPack()');
       check('服务器上多出来的那一张：提示更新，只下载这一张', pv2.added === 1 && !!rc && rc.added === 1 && rc.failed === 0 && !rc.bundled && imageHits.length === hitsBefore + 1, JSON.stringify({ preview: pv2, result: rc }));
+
+      // 模拟应用升级：安装目录里自带的文件被换成新写的一份（内容一样），资料库里的不再和它们共用存储
+      for (const f of seedFiles) {
+        const p = path.join(seedDir, 'files', f);
+        const data = readFileSync(p);
+        rmSync(p);
+        writeFileSync(p, data);
+      }
+      const mine = (await libOf(c)).stickers.filter((x) => seedFiles.some((f) => f.startsWith(`${x.hash}.`)));
+      check('“升级”之后：资料库里的文件成了独立的一份', mine.length === total && nlinks(dirC, mine) === '1', `链接数 ${nlinks(dirC, mine)}`);
+      // 其中一张被别的程序改过（长度没变、内容变了）：它不能被换掉
+      const touched = mine[0];
+      const touchedFile = path.join(dirC, 'library', touched.file);
+      const changed = readFileSync(touchedFile);
+      changed[changed.length - 1] ^= 0xff;
+      writeFileSync(touchedFile, changed);
+      const rest = mine.slice(1);
+      const relinked = await c.eval('window.__defaultPackActions.relinkBundled()');
+      check(`重新共用：内容相同的 ${total - 1} 张换回和安装目录同一份，内容完好`, relinked.linked === total - 1 && relinked.bytes > 0 && nlinks(dirC, rest) === '2' && intact(dirC, rest), JSON.stringify(relinked));
+      check('被别的程序改过的那张不动（内容对不上就不换）', nlinks(dirC, [touched]) === '1' && readFileSync(touchedFile).equals(changed));
+      const again = await c.eval('window.__defaultPackActions.relinkBundled()');
+      check('再做一次：已经共用着的不用再换，也没有留下临时文件', again.linked === 0 && !readdirSync(path.join(dirC, 'library', 'stickers')).some((f) => f.endsWith('.relink')), JSON.stringify(again));
     });
 
     // E：自带的内容坏了一张、少了一张（放在系统临时目录，多半和资料目录不在一个盘）：能用的照装，其余的改成下载
@@ -419,6 +441,8 @@ export async function runDefaultPackScenario({ root }) {
       const libE = await libOf(e);
       check(`自带的坏了一张、少了一张：其余 ${total - 2} 张照装，坏的不收`, libE.stickers.length === total - 2 && intact(dirE, libE.stickers) && imageHits.length === hitsE && readdirSync(path.join(dirE, 'library', 'stickers')).length === total - 2, `${libE.stickers.length} 张`);
       check(crossDisk ? '安装包和资料目录不在一个盘：改成复制' : '安装包和资料目录在一个盘：硬链接', nlinks(dirE, libE.stickers) === (crossDisk ? '1' : '2'), `链接数 ${nlinks(dirE, libE.stickers)}`);
+      const noop = await e.eval('window.__defaultPackActions.relinkBundled()');
+      check(crossDisk ? '不在一个盘：“重新共用”什么都不做' : '已经共用着：“重新共用”什么都不做', noop.linked === 0 && nlinks(dirE, libE.stickers) === (crossDisk ? '1' : '2'), JSON.stringify(noop));
       // 第一次问服务器：缺的两张要下载（外加后来多出来的那一张），照常提示
       await e.waitFor('window.__defaultPackStore.getState().checkedAt ? 1 : 0', 20000, 'E 第一次联网检查');
       await idle(e, 'E 空闲');

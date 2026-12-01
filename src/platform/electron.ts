@@ -36,6 +36,7 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
     download: (url, rel, timeoutMs = 60000) => bridge.download(url, rel, timeoutMs),
     bundledPack: () => bridge.bundledPack(),
     copyBundled: (hash, rel) => bridge.copyBundled(hash, rel),
+    relinkBundled: (hash, rel) => bridge.relinkBundled(hash, rel),
     fetchBytes: (url, timeoutMs = 20000) => bridge.fetchBytes(url, timeoutMs),
     siteRequest: (req) => bridge.siteRequest(req),
     siteUpload: (req) => bridge.siteUpload(req),

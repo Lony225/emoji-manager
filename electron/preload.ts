@@ -43,6 +43,7 @@ const bridge: EmojiBridge = {
   download: (url, rel, timeoutMs) => invoke('net:download', url, rel, timeoutMs),
   bundledPack: () => invoke('seed:info'),
   copyBundled: (hash, rel) => invoke('seed:copy', hash, rel),
+  relinkBundled: (hash, rel) => invoke('seed:relink', hash, rel),
   fetchBytes: (url, timeoutMs) => invoke('net:fetchBytes', url, timeoutMs),
   siteRequest: (req) => invoke('site:request', req),
   siteUpload: (req) => invoke('site:upload', req),

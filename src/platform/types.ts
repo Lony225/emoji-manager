@@ -57,6 +57,13 @@ export interface BundledPack {
   files: Record<string, { ext: string; size: number }>;
 }
 
+/**
+ * 把资料目录里的一张图重新指回安装包自带的那一份的结果：
+ * linked 换好了；same 本来就是同一份；different 内容对不上、或者文件不在了（不动）；
+ * busy 文件正被占用（下次再试）；unsupported 做不了（不在一个盘、文件系统不支持、这个平台没有这回事）
+ */
+export type RelinkResult = 'linked' | 'same' | 'different' | 'busy' | 'unsupported';
+
 export interface FetchBytesResult {
   bytes: Uint8Array;
   contentType: string | null;
@@ -313,6 +320,11 @@ export interface Platform {
    * 返回放过去的内容的大小和 sha256
    */
   copyBundled(hash: string, rel: string): Promise<{ size: number; sha256: string }>;
+  /**
+   * 把资料目录里的一张图重新指回安装包自带的那一份（硬链接），腾出重复占用的空间：应用升级之后安装目录里是新写的一份，
+   * 原来和它共用存储的文件就各占各的了。两边内容核对一致才换
+   */
+  relinkBundled(hash: string, rel: string): Promise<RelinkResult>;
   /** 把一个 http(s) 地址的内容读进内存（导入从网页复制 / 拖来的图片） */
   fetchBytes(url: string, timeoutMs?: number): Promise<FetchBytesResult>;
   /** 向表情包网站发一个 JSON 请求（管理员登录、整理表情包）；不带 cookie。先看 capabilities.sitePublish */
