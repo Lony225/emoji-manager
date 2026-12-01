@@ -76,6 +76,12 @@ ssh XMM "cd /var/www/emoji && runuser -u emoji -- env EMOJI_DATA_DIR=/var/www/em
 bash site/deploy/deploy.sh
 ```
 
+部署完想确认线上是好的（登录、上传、清单、图片、缩略图各走一遍，顺带量一下 5 MB 文件的上传下载速度；只用一个临时表情包，验完就删）：
+
+```bash
+node site/deploy/smoke.mjs http://202.189.13.209:30037 口令文件
+```
+
 公网 IP 或转发的端口变了：改 `deploy.sh` 里的 `PUBLIC_URL` 和应用里的 `DEFAULT_PACK_SOURCE`（应用要发新版本才生效；图片按内容哈希对得上，不会让大家重新下载）。
 
 原来那台带域名和 HTTPS 的（PP）：`DEPLOY_HOST=PP bash site/deploy/deploy.sh [--init]`，第一次还要 `ssh PP "certbot --nginx -d emoji.ourmeetismyserendipity-pplovecpu.fun"`。
