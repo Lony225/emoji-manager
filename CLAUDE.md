@@ -4,6 +4,9 @@
 - **不要主动发版。** 不要自行打 `v*` 标签、不要推送标签、不要创建 GitHub Release，也不要替用户决定升级版本号对外发布。只有用户明确说“发版 / 发布 / 打标签”时才做。
 - 改完功能的正常收尾是：类型检查、单元测试、端到端测试通过 → 在 `CHANGELOG.md` 顶部记录改动 → 提交并推送到 `main`。本地打包到 `release/` 供用户自测可以做，但那不是发版。
 - 发版流程（仅在用户要求时）：改 `package.json` 的 `version`，CHANGELOG 加 `## vX.Y.Z - 日期` 小节，`git tag vX.Y.Z && git push origin main vX.Y.Z`，CI 会构建并发布。
+- 打完标签要盯到发布页真的出来。macOS 的构建机器有时排不上：任务排 15 分钟后被系统取消（注解是 `The job was not acquired by Runner of type hosted`），`release` 一步跟着被跳过，发布页不存在。不用重新打标签：`gh run rerun <运行编号> --repo Lony225/emoji-manager --failed` 只重跑失败的任务，Windows 和安卓的产物会留着。
+- 发布后核对：发布页 9 个文件齐全；把 Windows 安装包下回来算 sha512，和 `latest.yml` 里的一致；安卓包的签名证书指纹是 `dcdeeab2568078ec…`（`apksigner verify --print-certs`）；`gh api repos/Lony225/emoji-manager/releases/latest` 指向新版本。再 `curl https://purge.jsdelivr.net/gh/Lony225/emoji-manager@latest/package.json` 刷新一下：检查更新连不上 GitHub 时最后会走 jsDelivr 的 `@latest`，它的缓存不刷就还停在上一个版本。
+- 告诉用户“怎么升级”之前，先只读查一下他现在装的是什么（`D:\EmojiManager\Emoji Manager\Emoji Manager.exe` 的版本号，`%LOCALAPPDATA%\emoji-manager-updater\installer.exe` 是上次装的那个安装包），不要按“上一个发布的版本”去假设——他装的可能是更早的自测包。核对时下回来的正式安装包留在 `release/`，可以让他直接运行它覆盖安装，省得再下载一遍。两个版本之间应用内升级要下多少，可以拿两边的 `.exe.blockmap` 比出来（新包的块里旧包没有的才下载）。
 
 ## 协作
 - 这个目录可能同时有多个 Claude 会话在工作（例如一个改应用 `src/`，一个改网站 `site/`）。提交时只 `git add` 自己改过的文件，不要 `git add -A`；不要碰别的会话正在改的文件。
