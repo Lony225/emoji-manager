@@ -6,6 +6,7 @@ import {
   defaultOptionValues,
   describeRequirements,
   filterTemplates,
+  inViewNow,
   matchesQuery,
   resolveTexts,
   templateKind,
@@ -91,5 +92,17 @@ describe('模板表情工具', () => {
     expect(checkImageCount(tpl({}), 1)).toBeNull();
     expect(checkImageCount(tpl({ minImages: 2, maxImages: 5 }), 1)).toBe('还需要 1 张图片（共 2 张）');
     expect(checkImageCount(tpl({ minImages: 1, maxImages: 2 }), 3)).toBe('最多只能用 2 张图片');
+  });
+
+  it('卡片在不在视野里，以观察器最后一条记录为准', () => {
+    const seen = (...flags: boolean[]) => inViewNow(flags.map((isIntersecting) => ({ isIntersecting })));
+    expect(seen(true)).toBe(true);
+    expect(seen(false)).toBe(false);
+    // 回调晚到，一次带着两条：列表刚出来就被搜索筛了一遍，搜到的那张先“不在视野”、紧跟着“进了视野”
+    expect(seen(false, true)).toBe(true);
+    // 反过来：刚进视野又滚走了，不该再去要预览
+    expect(seen(true, false)).toBe(false);
+    expect(seen(false, true, false, true)).toBe(true);
+    expect(seen()).toBe(false);
   });
 });

@@ -14,6 +14,7 @@ import {
   defaultOptionValues,
   describeRequirements,
   filterTemplates,
+  inViewNow,
   resolveTexts,
   templateKind,
   templateTitle,
@@ -128,11 +129,13 @@ const TemplateCard = memo(function TemplateCard({
       else setFailed(true);
     };
     const io = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting && !requested) {
+      (entries) => {
+        // 一次回调可能带着这张卡片的好几条记录，不能只看第一条（见 inViewNow）
+        const visible = inViewNow(entries);
+        if (visible && !requested) {
           requested = true;
           requestPreview(t.key, cb);
-        } else if (!entry.isIntersecting && requested) {
+        } else if (!visible && requested) {
           requested = false;
           cancelPreview(t.key, cb);
         }

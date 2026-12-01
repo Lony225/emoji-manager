@@ -94,3 +94,12 @@ export function checkImageCount(t: MemeTemplate, n: number): string | null {
   if (n > t.maxImages) return `最多只能用 ${t.maxImages} 张图片`;
   return null;
 }
+
+/**
+ * 卡片现在在不在视野里：给 IntersectionObserver 回调收到的那一批记录，以最后一条为准。
+ * 回调来得晚的时候，一次会带着同一张卡片的好几条记录，按先后排着，最后一条才是现在的样子。
+ * 比如列表刚出来、紧跟着被搜索筛了一遍，搜到的那张收到的是 [不在视野, 进了视野]；只看第一条，它的预览就再也不会去要了。
+ */
+export function inViewNow(entries: readonly { isIntersecting: boolean }[]): boolean {
+  return entries.length > 0 && entries[entries.length - 1].isIntersecting;
+}
