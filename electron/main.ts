@@ -34,6 +34,20 @@ const MAX_DOWNLOAD = 100 * 1024 * 1024;
 const USER_AGENT = `EmojiManager/${app.getVersion()}`;
 /** 开机自启时带上 --hidden：只显示托盘图标，不打开主窗口 */
 const START_HIDDEN = process.argv.includes('--hidden');
+/**
+ * 安装升级测试打的测试版（scripts/e2e-update-install.mjs：产品名、可执行文件名都带 E2E）。
+ * 安装程序装完经资源管理器把它拉起来时带不上环境变量，只能靠名字认出来：窗口照样放后台，也不去连线上的默认表情包服务器。
+ */
+const E2E_BUILD = [app.getName(), path.basename(process.execPath, path.extname(process.execPath))].includes('Emoji Manager E2E');
+/**
+ * 自动测试在后台跑（EMOJI_E2E_BACKGROUND=1，测试版默认如此）：窗口照常创建、照常出画面，但摆在所有屏幕之外，
+ * 显示时不激活、不抢键盘焦点，也不进任务栏、不弹托盘气泡，不打扰正在用这台电脑的人。
+ * 不能用隐藏或最小化代替：那样页面不出帧，靠渲染帧干活的地方（量尺寸、动画、截图）会停住。
+ * 要看着测试版跑时设 EMOJI_E2E_BACKGROUND=0。
+ */
+const E2E_BACKGROUND = process.env.EMOJI_E2E_BACKGROUND === '1' || (process.env.EMOJI_E2E_BACKGROUND !== '0' && E2E_BUILD);
+/** 这次运行是自动测试启动的（测试脚本一定会带 EMOJI_E2E_BACKGROUND，值是 1 或 0） */
+const E2E = E2E_BUILD || process.env.EMOJI_E2E_BACKGROUND !== undefined;
 /** 网页“一键导入”用的自定义协议：emojimanager://subscribe?url=<清单地址> */
 const PROTOCOL = 'emojimanager';
 const ICON_PATH = path.join(__dirname, 'icon.png');
@@ -195,6 +209,25 @@ function visibleBounds(b: Bounds | undefined): Bounds | undefined {
   const wa = screen.getDisplayMatching(b).workArea;
   const ok = b.x < wa.x + wa.width - 40 && b.x + b.width > wa.x + 40 && b.y < wa.y + wa.height - 40 && b.y + b.height > wa.y;
   return ok ? b : undefined;
+}
+
+/** 所有屏幕右下角之外的一个位置：后台跑测试时窗口摆在这里，谁也看不见、点不到 */
+function offscreenPosition(): { x: number; y: number } {
+  let right = 0;
+  let bottom = 0;
+  for (const d of screen.getAllDisplays()) {
+    right = Math.max(right, d.bounds.x + d.bounds.width);
+    bottom = Math.max(bottom, d.bounds.y + d.bounds.height);
+  }
+  return { x: right + 400, y: bottom + 400 };
+}
+
+/** 新窗口摆在哪、多大：平时用上次记住的（还得落在屏幕内）；后台跑测试时大小照旧，位置换到屏幕之外 */
+function initialBounds(key: keyof WindowState): Partial<Bounds> | undefined {
+  const b = windowState[key];
+  if (!E2E_BACKGROUND) return visibleBounds(b);
+  const size = b && b.width > 0 && b.height > 0 ? { width: b.width, height: b.height } : {};
+  return { ...size, ...offscreenPosition() };
 }
 
 // ---------------------------------------------------------------- 使用记录（最近使用）
@@ -598,7 +631,7 @@ function createTray(): void {
     return;
   }
   tray = new Tray(img);
-  tray.setToolTip('表情包管理器');
+  tray.setToolTip(E2E_BACKGROUND ? '表情包管理器（自动测试中，窗口在屏幕外）' : '表情包管理器');
   tray.on('click', () => showMain());
   tray.on('double-click', () => showMain());
   updateTrayMenu();
@@ -619,7 +652,7 @@ function updateTrayMenu(): void {
 
 /** 第一次最小化到托盘时提示一下（仅 Windows 有气泡） */
 function notifyTrayOnce(): void {
-  if (trayHintShown || !tray || process.platform !== 'win32') return;
+  if (trayHintShown || !tray || process.platform !== 'win32' || E2E_BACKGROUND) return;
   trayHintShown = true;
   try {
     tray.displayBalloon({
@@ -649,7 +682,8 @@ function pageUrl(hash: string): string {
 }
 
 function webPreferences(role: 'main' | 'float'): Electron.WebPreferences {
-  const defaultSource = defaultSourceFromEnv();
+  // 测试版没给环境变量时（被安装程序自动拉起的那一次）也不连线上的服务器
+  const defaultSource = defaultSourceFromEnv() ?? (E2E_BUILD ? 'none' : undefined);
   return {
     preload: PRELOAD,
     contextIsolation: true,
@@ -677,8 +711,18 @@ function hardenWindow(win: BrowserWindow): void {
   }
 }
 
+/** 把窗口显示出来；后台跑测试时只显示、不激活（焦点留在用户正在用的窗口上） */
+function present(win: BrowserWindow, focus: boolean): void {
+  if (E2E_BACKGROUND) {
+    win.showInactive();
+    return;
+  }
+  win.show();
+  if (focus) win.focus();
+}
+
 function createMainWindow(showOnReady: boolean): BrowserWindow {
-  const saved = visibleBounds(windowState.main);
+  const saved = initialBounds('main');
   const win = new BrowserWindow({
     width: saved?.width ?? 1180,
     height: saved?.height ?? 780,
@@ -691,12 +735,14 @@ function createMainWindow(showOnReady: boolean): BrowserWindow {
     autoHideMenuBar: true,
     backgroundColor: windowBackground(),
     icon: process.platform === 'darwin' ? undefined : ICON_PATH,
+    // 后台跑测试：不进任务栏，也不能被最小化（最小化的窗口不出帧，测试会卡住）
+    ...(E2E_BACKGROUND ? { skipTaskbar: true, minimizable: false } : {}),
     webPreferences: webPreferences('main'),
   });
   mainWindow = win;
   trackBounds(win, 'main');
   hardenWindow(win);
-  if (showOnReady) win.once('ready-to-show', () => win.show());
+  if (showOnReady) win.once('ready-to-show', () => present(win, false));
 
   win.on('close', (e) => {
     if (closing) return;
@@ -739,8 +785,7 @@ function showMain(): void {
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
+  present(mainWindow, true);
 }
 
 function placeNearCorner(win: BrowserWindow): void {
@@ -751,7 +796,7 @@ function placeNearCorner(win: BrowserWindow): void {
 
 /** 桌面浮窗：无边框、置顶、不占任务栏，关闭只是隐藏 */
 function createFloatWindow(): BrowserWindow {
-  const saved = visibleBounds(windowState.float);
+  const saved = initialBounds('float');
   const win = new BrowserWindow({
     width: saved?.width ?? 380,
     height: saved?.height ?? 460,
@@ -795,9 +840,8 @@ function showFloat(): void {
   const win = floatWindow && !floatWindow.isDestroyed() ? floatWindow : createFloatWindow();
   const reveal = () => {
     if (win.isDestroyed()) return;
-    if (!visibleBounds(win.getBounds())) placeNearCorner(win);
-    win.show();
-    win.focus();
+    if (!E2E_BACKGROUND && !visibleBounds(win.getBounds())) placeNearCorner(win);
+    present(win, true);
     win.webContents.send('float:shown');
   };
   if (win.webContents.isLoadingMainFrame()) win.webContents.once('did-finish-load', reveal);
@@ -825,6 +869,8 @@ function extractDeepLink(argv: string[]): string | null {
 
 /** 注册为 emojimanager:// 的处理程序（安装版由安装器写注册表，这里兜底；开发模式要带上脚本路径） */
 function registerDeepLinkProtocol(): void {
+  // 自动测试不动系统里的登记：否则跑完测试，网页上的 emojimanager:// 链接就指到测试用的程序上了
+  if (E2E) return;
   try {
     if (app.isPackaged) app.setAsDefaultProtocolClient(PROTOCOL);
     else if (process.platform === 'win32' && process.argv[1]) {

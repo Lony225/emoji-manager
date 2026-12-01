@@ -27,10 +27,15 @@ interface World {
   deleted: Tombstone[];
 }
 
-/** 一台设备：自己的资料、自己的时钟和随机编号，从同一个服务器下载 */
-function device(name: string, clockStart: number) {
-  let state: World = { categories: [], stickers: [], subscriptions: reconcileDefaultSubscription([], SOURCE, clockStart)!, deleted: [] };
-  const files = new Set<string>();
+/** 一台设备：自己的资料、自己的时钟和随机编号，从同一个服务器下载。initial 是它原来就有的分类和表情（文件都在） */
+function device(name: string, clockStart: number, initial: { categories?: Category[]; stickers?: Sticker[] } = {}) {
+  let state: World = {
+    categories: initial.categories ?? [],
+    stickers: initial.stickers ?? [],
+    subscriptions: reconcileDefaultSubscription([], SOURCE, clockStart)!,
+    deleted: [],
+  };
+  const files = new Set<string>((initial.stickers ?? []).map((s) => s.file));
   const downloads: string[] = [];
   let clock = clockStart;
   let seq = 0;
@@ -83,6 +88,65 @@ const shape = (w: World) => ({
   cats: w.categories.map((c) => [c.id, c.name, c.parentId ?? null]).sort(),
   stickers: w.stickers.map((s) => [s.id, s.name, s.file, s.categoryId]).sort(),
 });
+
+type Device = ReturnType<typeof device>;
+
+/** 做一次局域网同步（a 发起）。要从对方取的文件由网络层传，这里直接放好；返回这次的合并计划 */
+async function lanSync(a: Device, b: Device, now: number) {
+  const plan = mergeStates(a.lanState(), b.lanState(), now);
+  for (const op of plan.local.stickers) if (op.file === 'fetch') a.files.add(op.sticker.file);
+  for (const op of plan.remote.stickers) if (op.file === 'fetch') b.files.add(op.sticker.file);
+  await a.applyLan(plan.local, plan.deleted);
+  await b.applyLan(plan.remote, plan.deleted);
+  return plan;
+}
+
+/** 反复“各自检查默认表情包 + 局域网同步”直到两边都没有要做的事；返回用了几轮（超过 5 轮算不收敛） */
+async function settle(a: Device, b: Device, from: number): Promise<number> {
+  for (let round = 1; round <= 5; round++) {
+    await a.sync();
+    await b.sync();
+    const plan = await lanSync(a, b, from + round * 1000);
+    if (sideOpsEmpty(plan.local) && sideOpsEmpty(plan.remote)) return round;
+  }
+  return Infinity;
+}
+
+const localSticker = (id: string, hash: string, categoryId: string, name: string, extra: Partial<Sticker> = {}): Sticker => ({
+  id,
+  name,
+  file: `stickers/${id}.png`,
+  ext: 'png',
+  size: PNG.length,
+  categoryId,
+  tags: [],
+  favorite: false,
+  createdAt: 1,
+  updatedAt: 1,
+  hash,
+  source: { type: 'local' },
+  ...extra,
+});
+
+/** 管理员电脑上自己整理的那套：皮皮 → 鸭牌 → A / B，三张图（内容和服务器上的一样） */
+const adminLibrary = (linked: boolean) => {
+  const link = (packKey: string, remoteName: string) => (linked ? { subscriptionId: 'default-pack', packKey, remoteName } : {});
+  const src = (packKey: string, remoteId: string, hash: string, name: string): Sticker['source'] =>
+    linked ? { type: 'subscription', subscriptionId: 'default-pack', packKey, remoteId, url: `${SOURCE}/images/${packKey}/${remoteId.slice(1)}.png`, remoteName: name, remoteTags: [], hash } : { type: 'local' };
+  return {
+    categories: [
+      { id: 'pp', name: '皮皮', createdAt: 1, order: 0, ...link('group:皮皮', '皮皮') },
+      { id: 'yp', name: '鸭牌', createdAt: 1, order: 1, parentId: 'pp', ...link('group:皮皮 / 鸭牌', '鸭牌') },
+      { id: 'ca', name: 'A', createdAt: 1, order: 2, parentId: 'yp', ...link('pA', 'A') },
+      { id: 'cb', name: 'B', createdAt: 1, order: 3, parentId: 'yp', ...link('pB', 'B') },
+    ] as Category[],
+    stickers: [
+      localSticker('x1', hx('1'), 'ca', '一', { source: src('pA', 's1', hx('1'), '一') }),
+      localSticker('x2', hx('2'), 'ca', '二', { source: src('pA', 's2', hx('2'), '二') }),
+      localSticker('x3', hx('3'), 'cb', '三', { source: src('pB', 's3', hx('3'), '三') }),
+    ],
+  };
+};
 
 describe('默认表情包 × 局域网同步', () => {
   it('两台设备各自下载后再做局域网同步：逐条对上，不多出分类和表情，也不传文件', async () => {
@@ -144,5 +208,60 @@ describe('默认表情包 × 局域网同步', () => {
       expect(side.stickers.every((o) => o.file === 'keep')).toBe(true);
       expect(side.removeStickers.length + side.removeCategories.length).toBe(0);
     }
+  });
+
+  it('管理员的电脑（认领来的）和自己另一台独立下载过的设备：分类是同一套，表情合并成一份，不多下也不多传', async () => {
+    const admin = device('admin', 1_000, adminLibrary(false));
+    const phone = device('phone', 9_000_000);
+    const ra = await admin.sync(); // 上传完之后的那次检查：图片按内容认领，分类换成固定编号
+    expect(ra).toMatchObject({ added: 0, claimed: 3, removed: 0 });
+    expect(Object.keys(ra.movedCategories ?? {}).sort()).toEqual(['ca', 'cb', 'pp', 'yp']);
+    expect(admin.downloads).toEqual([]);
+    await phone.sync(); // 手机自己从服务器下载
+    expect(phone.downloads).toHaveLength(3);
+    // 关键：两台设备的分类编号已经是同一套了（电脑上的没有留着原来的随机编号）
+    expect(shape(phone.state).cats).toEqual(shape(admin.state).cats);
+
+    const first = await lanSync(admin, phone, 10_000_000);
+    // 内容相同的表情合并成一条，保留电脑上更早的那条；手机把自己下载的文件改个名接着用，不用传
+    expect(first.remote.stickers.every((o) => o.file !== 'fetch')).toBe(true);
+    expect(first.local.stickers.every((o) => o.file === 'keep')).toBe(true);
+    expect(phone.state.stickers.map((s) => s.id).sort()).toEqual(['x1', 'x2', 'x3']);
+    expect(phone.state.categories).toHaveLength(4);
+    expect(admin.state.categories).toHaveLength(4);
+
+    // 手机上那三条刚同步过来时是本地表情，下次检查默认表情包认领回来；之后两边再没有要做的事
+    expect(await settle(admin, phone, 11_000_000)).toBeLessThanOrEqual(3);
+    for (const d of [admin, phone]) {
+      expect(d.state.categories).toHaveLength(4);
+      expect(d.state.stickers).toHaveLength(3);
+      expect(d.state.stickers.every((s) => s.source.type === 'subscription' && d.files.has(s.file))).toBe(true);
+      expect(d.state.categories.every((c) => c.subscriptionId === 'default-pack')).toBe(true);
+      expect(await d.preview()).toMatchObject({ added: 0, removed: 0, replaced: 0, quiet: 0 });
+    }
+    expect(shape(phone.state)).toEqual(shape(admin.state));
+    expect(phone.downloads).toHaveLength(3); // 只有最开始那一次
+    expect(admin.downloads).toEqual([]);
+  });
+
+  it('已经多出一套了（旧版本认领的电脑和独立下载的手机同步过）：两边升级后各自检查、再同步，收成一套', async () => {
+    // 电脑：旧版本认领的结果——分类关联着，但还是原来的随机编号
+    const admin = device('admin', 1_000, adminLibrary(true));
+    const phone = device('phone', 9_000_000);
+    await phone.sync();
+    // 就在这种状态下做了局域网同步：两边各有两套同名分类
+    await lanSync(admin, phone, 10_000_000);
+    expect(admin.state.categories).toHaveLength(8);
+    expect(phone.state.categories).toHaveLength(8);
+
+    expect(await settle(admin, phone, 11_000_000)).toBeLessThanOrEqual(4);
+    for (const d of [admin, phone]) {
+      expect(d.state.categories.map((c) => c.name).sort()).toEqual(['A', 'B', '皮皮', '鸭牌']);
+      expect(d.state.stickers).toHaveLength(3);
+      expect(d.state.stickers.every((s) => s.source.type === 'subscription' && d.files.has(s.file))).toBe(true);
+      expect(await d.preview()).toMatchObject({ added: 0, removed: 0, replaced: 0, quiet: 0 });
+    }
+    expect(shape(phone.state)).toEqual(shape(admin.state));
+    expect(phone.downloads).toHaveLength(3);
   });
 });

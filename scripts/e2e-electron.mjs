@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSampleServer } from './serve-samples.mjs';
-import { Cdp, assertEq, check, closeApp, findPage, launchApp, results, sha256Hex, sleep, waitForFile, waitUntil, writeFakeInstaller, writeLatestYml } from './e2e-lib.mjs';
+import { Cdp, assertEq, backgroundEnv, check, checkStayedInBackground, closeApp, findPage, launchApp, protocolHandler, results, sha256Hex, sleep, startForegroundWatch, waitForFile, waitUntil, writeFakeInstaller, writeLatestYml } from './e2e-lib.mjs';
 import { runDefaultPackScenario } from './e2e-default-pack.mjs';
 
 const require = createRequire(import.meta.url);
@@ -44,6 +44,11 @@ async function main() {
   mkdirSync(dataDir, { recursive: true });
   console.log(`数据目录：${dataDir}`);
   console.log(`示例订阅源：${sampleUrl}`);
+
+  // 测试在后台跑（窗口在屏幕之外、不抢焦点）：从现在起盯着系统的前台窗口，最后核对测试的应用全程没有跑到前台
+  await startForegroundWatch();
+  // 测试也不许改系统里 emojimanager:// 链接登记给谁：先记下现在的，最后再比
+  const protocolBefore = protocolHandler();
 
   // 模板表情的素材从示例服务器拿（假清单），不联网
   const memeEnv = { EMOJI_MEME_RESOURCES_ROOT: `${sampleUrl}/meme-resources/` };
@@ -324,9 +329,12 @@ async function main() {
 
     // ---- 导出 → 删除 → 导入：名称、标签、分类都还原
     console.log('\n导出 / 导入');
-    // 用“狗狗”里的表情：它们的图片在本地没有重复，导入时不会被按内容去重跳过
+    // 用“狗狗”里的表情：它们的图片在本地没有重复，导入时不会被按内容去重跳过。
+    // 挑哪三张要固定下来（按名字排，不能取“排在最前面的三张”）：订阅的图片是并发下载的，谁先进资料库每次不一样；
+    // 重新导入的会变成带内容哈希的本地表情，所以“汪汪睡觉”（dog-sleepy.gif）要留着不动——
+    // 后面“粘贴网页图片”的用例要拿这张图当“本机还没有的原图”，被这里碰过它就会按内容去重跳过
     const dogCatId = await cdp.eval("window.__emojiStore.getState().categories.find(c => c.name === '狗狗').id");
-    const exportIds = await cdp.eval("window.__emojiStore.getState().stickers.filter(s => s.categoryId === '" + dogCatId + "').slice(0, 3).map(s => s.id)");
+    const exportIds = await cdp.eval("window.__emojiStore.getState().stickers.filter(s => s.categoryId === '" + dogCatId + "' && s.name !== '汪汪睡觉').sort((a, b) => (a.name < b.name ? -1 : 1)).slice(0, 3).map(s => s.id)");
     const before = await cdp.eval(`window.__emojiStore.getState().stickers.filter(s => ${JSON.stringify(exportIds)}.includes(s.id)).map(s => ({ name: s.name, tags: s.tags, cat: s.categoryId }))`);
     const exportCount = await cdp.eval(`window.__emojiStore.getState().exportPackage(${JSON.stringify(exportIds)}, '测试导出').then(r => { window.__pkg = r.bytes; return r.count; })`);
     assertEq('导出 3 个表情', exportCount, 3);
@@ -465,7 +473,7 @@ async function main() {
     const deepUrl = `${sampleUrl}/dogs.json`;
     const second = spawn(process.env.E2E_ELECTRON_BIN || require('electron'), ['.', `emojimanager://subscribe?url=${encodeURIComponent(deepUrl)}`], {
       cwd: ROOT,
-      env: { ...process.env, EMOJI_USER_DATA_DIR: dataDir },
+      env: { ...process.env, EMOJI_USER_DATA_DIR: dataDir, ...backgroundEnv() },
       stdio: 'ignore',
     });
     const secondExit = new Promise((resolve) => second.on('exit', resolve));
@@ -575,7 +583,11 @@ async function main() {
     // 位图和 <img> 同时在剪贴板里（浏览器里“复制图片”就是这样）：优先抓原图而不是用位图
     await cdp.eval(`(async () => { const png = await window.__e2ePng('#22aa22'); const dt = new DataTransfer(); dt.items.add(new File([png], 'image.png', { type: 'image/png' })); dt.setData('text/html', '<img src="${sampleUrl}/images/dog-sleepy.gif">'); document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()`);
     const preferOriginal = await cdp.waitFor("window.__emojiStore.getState().stickers.some((t) => t.name === 'dog-sleepy' && t.source.type === 'local' && t.ext === 'gif') ? 1 : 0", 15000, '优先原图').catch(() => 0);
-    check('剪贴板里同时有位图和网页图片地址时优先下载原图', preferOriginal === 1 && (await cdp.eval("window.__emojiStore.getState().stickers.filter((t) => t.name.startsWith('粘贴的表情')).length")) === 2);
+    const pastedBitmaps = await cdp.eval("window.__emojiStore.getState().stickers.filter((t) => t.name.startsWith('粘贴的表情')).length");
+    const preferOk = preferOriginal === 1 && pastedBitmaps === 2;
+    // 不通过时把现场带出来：原图到没到、位图有没有被多存一份、当时有没有对话框挡着、冒过哪些提示
+    const preferDetail = preferOk ? '' : await cdp.eval(`JSON.stringify({ gotOriginal: ${preferOriginal}, pastedBitmaps: ${pastedBitmaps}, dialog: window.__uiStore.getState().dialog.kind, toasts: window.__uiStore.getState().toasts.map((t) => t.message), sleepy: window.__emojiStore.getState().stickers.filter((t) => t.name.includes('sleepy')).map((t) => [t.name, t.ext, t.source.type]) })`);
+    check('剪贴板里同时有位图和网页图片地址时优先下载原图', preferOk, preferDetail);
     // 没有图片的粘贴（纯文字）不处理也不报错
     await cdp.eval("(() => { const dt = new DataTransfer(); dt.setData('text/plain', '只是文字'); document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); })()");
     await sleep(200);
@@ -1125,6 +1137,9 @@ async function main() {
     updateServer?.close();
   }
 
+  console.log('\n不打扰');
+  checkStayedInBackground();
+  check('没有改动系统里 emojimanager:// 链接的登记', protocolHandler() === protocolBefore, protocolHandler());
   console.log(results.failures === 0 ? '\n全部通过' : `\n${results.failures} 项失败`);
   process.exit(results.failures === 0 ? 0 : 1);
 }

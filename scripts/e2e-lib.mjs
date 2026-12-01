@@ -1,11 +1,20 @@
 // 端到端测试共用的小工具：断言计数、启动 / 关闭应用、Chrome DevTools 协议客户端、找窗口、伪造一个“发布目录”
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 测试默认在后台跑：应用的窗口摆在屏幕之外、显示时不激活、不进任务栏（见 electron/main.ts 的 E2E_BACKGROUND），
+ * 不打扰正在用这台电脑的人。要看着它跑（调试）时设 E2E_SHOW=1。
+ */
+export const BACKGROUND = process.env.E2E_SHOW !== '1';
+
+/** 测试启动的每一个应用实例都要带上的环境变量 */
+export const backgroundEnv = () => ({ EMOJI_E2E_BACKGROUND: BACKGROUND ? '1' : '0' });
 
 /**
  * 启动应用：开发目录里的 Electron（或 E2E_ELECTRON_BIN 指向的打包产物），带调试端口和独立的数据目录。
@@ -15,13 +24,14 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export function launchApp(root, dataDir, extraEnv = {}, port = 9333) {
   const require = createRequire(import.meta.url);
   const electronPath = process.env.E2E_ELECTRON_BIN || require('electron');
-  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', ...extraEnv };
+  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', ...backgroundEnv(), ...extraEnv };
   delete env.VITE_DEV_SERVER_URL;
   delete env.ELECTRON_RUN_AS_NODE;
-  // 测试窗口常常被别的窗口整个挡住（在后台跑测试时）：Chromium 发现后会把页面当成不可见、停止出帧，
+  // 窗口在屏幕之外（或被别的窗口整个挡住）时，Chromium 会把页面当成不可见、停止出帧，
   // 靠渲染帧干活的地方（ResizeObserver 量尺寸、动画）就卡住了。关掉遮挡检测和后台降速，结果才不看窗口摆在哪
   const stable = ['--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'];
   const child = spawn(electronPath, ['.', `--remote-debugging-port=${port}`, ...stable], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  if (child.pid) foreground.pids.add(child.pid);
   const logs = [];
   child.stdout.on('data', (d) => logs.push(String(d)));
   child.stderr.on('data', (d) => logs.push(String(d)));
@@ -53,6 +63,95 @@ export function assertEq(name, actual, expected) {
   check(name, actual === expected, `实际 ${JSON.stringify(actual)}，期望 ${JSON.stringify(expected)}`);
 }
 
+// ---------------------------------------------------------------- 前台窗口监视（测试不许打扰正在用电脑的人）
+
+/** pids：launchApp 启动的实例；paths：按可执行文件路径认的实例（安装程序自己拉起来的那种，事先不知道 PID） */
+const foreground = { pids: new Set(), paths: new Set(), changes: [], samples: 0, child: null };
+
+// 常驻的一小段 PowerShell：隔 0.1 秒左右报一次“现在的前台窗口属于哪个进程”（进程号|可执行文件路径）
+const PS_FOREGROUND = `
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -Namespace EmojiE2E -Name Win32 -MemberDefinition '[DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint processId);'
+$last = -1
+$file = ''
+while ($true) {
+  $p = [uint32]0
+  [void][EmojiE2E.Win32]::GetWindowThreadProcessId([EmojiE2E.Win32]::GetForegroundWindow(), [ref]$p)
+  if ($p -ne $last) {
+    $last = $p
+    try { $file = [System.Diagnostics.Process]::GetProcessById([int]$p).MainModule.FileName } catch { $file = '' }
+  }
+  [Console]::Out.WriteLine("$p|$file")
+  Start-Sleep -Milliseconds 100
+}`;
+
+/**
+ * 把一个进程登记成“测试启动的”（launchApp 启动的会自动登记）：给进程号，
+ * 或者给可执行文件的路径（安装程序自己拉起来的实例，事先不知道进程号）。
+ */
+export function watchProcess(target) {
+  if (typeof target === 'number') foreground.pids.add(target);
+  else foreground.paths.add(path.resolve(target).toLowerCase());
+}
+
+/**
+ * 开始盯系统的前台窗口，结束时用 checkStayedInBackground 核对“测试启动的应用全程没有跑到前台”。
+ * 要在启动应用之前调用并等它返回（那几行 C# 要编译一两秒），否则会漏掉应用启动的那一下。
+ * 只有 Windows 上、后台模式下才盯。
+ */
+export async function startForegroundWatch() {
+  if (!BACKGROUND || process.platform !== 'win32' || foreground.child) return;
+  const encoded = Buffer.from(PS_FOREGROUND, 'utf16le').toString('base64');
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  foreground.child = child;
+  let first;
+  const started = new Promise((resolve) => (first = resolve));
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += String(d);
+    const lines = buf.split(/\r?\n/);
+    buf = lines.pop();
+    for (const line of lines) {
+      const cut = line.indexOf('|');
+      const pid = Number(line.slice(0, cut));
+      if (cut < 0 || !Number.isInteger(pid)) continue;
+      foreground.samples++;
+      first();
+      const now = Date.now();
+      const prev = foreground.changes[foreground.changes.length - 1];
+      if (!prev || prev.pid !== pid) foreground.changes.push({ pid, file: line.slice(cut + 1).trim(), at: now, until: now });
+      else prev.until = now;
+    }
+  });
+  child.on('error', () => first());
+  child.on('exit', () => first());
+  // 脚本怎么结束（包括中途 process.exit）都别把它留在后台
+  process.on('exit', () => child.kill());
+  await Promise.race([started, sleep(20000)]);
+}
+
+/** 停止监视并核对：测试启动的应用全程没有跑到前台（没有弹到用户面前、没有抢键盘焦点） */
+export function checkStayedInBackground() {
+  const { child, changes, samples, pids, paths } = foreground;
+  if (!child) return;
+  child.kill();
+  foreground.child = null;
+  if (samples === 0) {
+    console.log('  （没能盯住前台窗口：PowerShell 没有输出，“全程在后台”这一项跳过）');
+    return;
+  }
+  const hits = changes.filter((c) => pids.has(c.pid) || (c.file && paths.has(path.resolve(c.file).toLowerCase())));
+  const watched = changes.length > 0 ? (changes[changes.length - 1].until - changes[0].at) / 1000 : 0;
+  const detail =
+    hits.length > 0
+      ? hits.map((h) => `进程 ${h.pid} 跑到了前台（约 ${((h.until - h.at) / 1000).toFixed(1)} 秒）`).join('；')
+      : `盯了 ${watched.toFixed(0)} 秒，看了 ${samples} 次`;
+  check('测试的窗口全程在后台：没有跑到前台、没有抢走键盘焦点', hits.length === 0, detail);
+}
+
 export async function waitForFile(p, timeoutMs) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeoutMs) {
@@ -70,6 +169,21 @@ export async function waitUntil(fn, timeoutMs, label) {
     if (v) return v;
     if (Date.now() - t0 > timeoutMs) throw new Error(`等待超时：${label}`);
     await sleep(200);
+  }
+}
+
+/**
+ * 系统里 emojimanager:// 链接现在登记给了哪个程序（只读；没登记、或者不是 Windows，返回空串）。
+ * 自动测试启动的应用不许改这个登记（否则跑完测试，网页上的链接就指到测试用的程序上了），测试前后各读一次来核对。
+ */
+export function protocolHandler() {
+  if (process.platform !== 'win32') return '';
+  try {
+    const out = execFileSync('reg', ['query', 'HKCU\\Software\\Classes\\emojimanager\\shell\\open\\command', '/ve'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+    const line = out.toString('latin1').split(/\r?\n/).find((l) => /REG_SZ/.test(l)) ?? '';
+    return line.replace(/^.*?REG_SZ\s+/, '').trim();
+  } catch {
+    return '';
   }
 }
 

@@ -106,7 +106,8 @@ export interface LibraryState extends Library {
   deleteTag: (tag: string) => void;
 
   addSubscription: (url: string) => Promise<{ subscription: Subscription; result: SyncResult }>;
-  syncSubscription: (id: string) => Promise<SyncResult>;
+  /** onMoved：同步过程中有分类换了编号（旧 → 新）时马上通知，界面据此把当前打开的分类跟过去 */
+  syncSubscription: (id: string, hooks?: { onMoved?: (moved: Record<string, string>) => void }) => Promise<SyncResult>;
   /** 只拉清单做比对：现在同步的话要下载 / 删除多少。不下载，也不改资料 */
   previewSubscription: (id: string) => Promise<SyncPreview>;
   /** 同步全部订阅（内置的默认表情包不在其内：它有自己的“有更新先提示”流程） */
@@ -550,7 +551,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       }
     },
 
-    async syncSubscription(id) {
+    async syncSubscription(id, hooks) {
       const sub = get().subscriptions.find((s) => s.id === id);
       if (!sub) throw new Error('订阅不存在');
       if (get().syncStatus[id]?.running) throw new Error('这个订阅正在同步中');
@@ -567,6 +568,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
             apply: (ops) => {
               if (get().subscriptions.some((s) => s.id === id)) get().applyOps(ops);
             },
+            onMoved: hooks?.onMoved,
           },
           (progress) => setStatus(id, { running: true, progress }),
         );

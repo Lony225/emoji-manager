@@ -12,6 +12,11 @@ export interface SyncDeps {
   /** 把操作应用到资料库（同步过程中会被多次调用） */
   apply: (ops: LibraryOp[]) => void;
   concurrency?: number;
+  /**
+   * 有分类换了编号（旧编号 → 新编号，见 alignCategoryIds）。在那批改动应用之后马上调用，
+   * 界面据此把“当前打开的分类”这类按编号记着的状态跟过去
+   */
+  onMoved?: (moved: Record<string, string>) => void;
 }
 
 export interface SyncProgress {
@@ -29,6 +34,8 @@ export interface SyncResult {
   packs: number;
   /** 本机已经有同一张图、直接认领没有下载的 */
   claimed: number;
+  /** 换了编号的分类（旧编号 → 新编号）；没有就不带这个字段 */
+  movedCategories?: Record<string, string>;
 }
 
 /**
@@ -221,6 +228,113 @@ function remoteIsBlank(sub: Subscription, remote: Remote): boolean {
 
 // ---------------------------------------------------------------- 2. 比对
 
+/** 包上的 group 规范化成“一级 / 二级”的样子 */
+const groupPathOf = (g: string | undefined) =>
+  (g ?? '')
+    .split(' / ')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join(' / ');
+
+/** 包的完整路径：分组路径 / 包名 */
+const packPathOf = (p: RemotePack) => {
+  const g = groupPathOf(p.group);
+  return g ? `${g} / ${p.name}` : p.name;
+};
+
+interface Alignment {
+  /** 换完编号之后的资料（接下来的比对在它上面做） */
+  snap: SyncSnapshot;
+  ops: LibraryOp[];
+  /** 旧编号 → 固定编号 */
+  moved: Record<string, string>;
+}
+
+/**
+ * 内置默认表情包：把本机对应着某个包 / 某级分组的分类换成固定编号（stableId）。
+ *
+ * 别的设备从服务器下载时，分类用的是固定编号；而本机这些分类如果是“认领”来的——管理员本机整理好再上传的、
+ * 用户自己先建了同样路径的——带着的是原来的随机编号。两台这样的设备做局域网同步，分类按编号对不上，就会各多出一套同名的。
+ * 所以在比对之前先把它们换过来：新建一个固定编号的分类（名字、顺序、关联信息照搬），子分类和表情改指向它，旧的删掉并留下删除记录，
+ * 局域网同步会把这次更换带到别的设备。固定编号已经被另一条占着时（多半就是另一台设备同步过来的那一套），两个并成一个。
+ *
+ * 只在路径上一级一级都对得上的分类上做；只算不改，返回要做的操作和换完之后的资料。
+ */
+function alignCategoryIds(sub: Subscription, snap: SyncSnapshot, packs: RemotePack[], now: () => number): Alignment {
+  const none: Alignment = { snap, ops: [], moved: {} };
+  if (!sub.builtin || !sub.flat) return none;
+
+  // 清单里出现的每一级路径：它的 key、名字、上一级。按“先上级后下级”的顺序排好
+  const packByPath = new Map<string, RemotePack>();
+  for (const p of packs) if (p.key !== 'root' && !packByPath.has(packPathOf(p))) packByPath.set(packPathOf(p), p);
+  const nodes = new Map<string, { key: string; name: string; parent?: string }>();
+  for (const p of packs) {
+    if (p.key === 'root') continue;
+    const segs = packPathOf(p).split(' / ');
+    for (let i = 0; i < segs.length; i++) {
+      const path = segs.slice(0, i + 1).join(' / ');
+      if (nodes.has(path)) continue;
+      const pack = packByPath.get(path);
+      nodes.set(path, { key: pack ? pack.key : `group:${path}`, name: segs[i], parent: i > 0 ? segs.slice(0, i).join(' / ') : undefined });
+    }
+  }
+
+  let categories = snap.categories;
+  let stickers = snap.stickers;
+  const ops: LibraryOp[] = [];
+  const moved: Record<string, string> = {};
+  /** 路径 → 本机对应的分类编号（换完之后的） */
+  const resolved = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const [path, node] of nodes) {
+    const parentId = node.parent === undefined ? undefined : resolved.get(node.parent);
+    if (node.parent !== undefined && parentId === undefined) continue; // 上一级本机没有，这一级也就谈不上对应
+    const fixed = stableId('cat', sub.id, node.key);
+    const linked = categories.find((c) => c.subscriptionId === sub.id && c.packKey === node.key);
+    const atFixed = categories.find((c) => c.id === fixed);
+    // 这条路径在本机对应哪个分类：关联过的优先，其次是已经用着固定编号的，再其次是同一个父分类下可以认领的同名分类
+    const cur = linked ?? atFixed ?? categories.find((c) => !c.subscriptionId && c.name === node.name && (c.parentId ?? undefined) === parentId && !taken.has(c.id));
+    if (!cur) continue;
+    if (cur.id === fixed) {
+      taken.add(fixed);
+      resolved.set(path, fixed);
+      continue;
+    }
+    // 固定编号被一个不相干的分类占着（别的订阅的，或者关联着别的包）：不动，保持现状
+    if (atFixed && atFixed.subscriptionId && !(atFixed.subscriptionId === sub.id && atFixed.packKey === node.key)) {
+      taken.add(cur.id);
+      resolved.set(path, cur.id);
+      continue;
+    }
+    const t = now();
+    const from = cur.id;
+    // 名字、顺序、关联信息都照现在这个的；固定编号上原来那条（如果有）并进来，取更早的创建时间
+    const target: Category = { ...cur, id: fixed, createdAt: atFixed ? Math.min(cur.createdAt, atFixed.createdAt) : cur.createdAt, updatedAt: t };
+    ops.push({ op: 'upsertCategory', category: target });
+    const nextCategories: Category[] = [];
+    for (const c of categories) {
+      if (c.id === from || c.id === fixed) continue;
+      if (c.parentId === from) {
+        const child = { ...c, parentId: fixed, updatedAt: t };
+        ops.push({ op: 'upsertCategory', category: child });
+        nextCategories.push(child);
+      } else nextCategories.push(c);
+    }
+    nextCategories.push(target);
+    categories = nextCategories;
+    stickers = stickers.map((s) => {
+      if (s.categoryId !== from) return s;
+      ops.push({ op: 'patchSticker', id: s.id, patch: { categoryId: fixed, updatedAt: t } });
+      return { ...s, categoryId: fixed, updatedAt: t };
+    });
+    ops.push({ op: 'removeCategories', ids: [from], at: t });
+    moved[from] = fixed;
+    taken.add(fixed);
+    resolved.set(path, fixed);
+  }
+  return ops.length > 0 ? { snap: { categories, stickers }, ops, moved } : none;
+}
+
 interface Plan {
   /** 分类的新建 / 改名 / 挪位置 */
   catOps: LibraryOp[];
@@ -321,16 +435,7 @@ function buildPlan(sub: Subscription, snap: SyncSnapshot, remote: Remote, now: (
   const topParentId = flat ? undefined : rootCat?.id;
   // 包上的 group 是相对订阅分类的父分类路径（“一级 / 二级”）：按它在订阅分类下逐级放；
   // 路径指向的如果正好是另一个包，就放到那个包的分类下，否则建一个只起容器作用的分类
-  const groupPath = (g: string | undefined) =>
-    (g ?? '')
-      .split(' / ')
-      .map((s) => s.trim())
-      .filter(Boolean)
-      .join(' / ');
-  const pathOf = (p: RemotePack) => {
-    const g = groupPath(p.group);
-    return g ? `${g} / ${p.name}` : p.name;
-  };
+  const pathOf = packPathOf;
   const packByPath = new Map<string, RemotePack>();
   for (const p of packs) if (p.key !== 'root' && !packByPath.has(pathOf(p))) packByPath.set(pathOf(p), p);
   const pathCategory = new Map<string, Category>();
@@ -563,13 +668,14 @@ export async function previewSubscription(
   const remote = await fetchRemote(sub, deps.platform);
   const base = { packs: remote.packs.length, total: remote.total, errors: remote.errors };
   if (remoteIsBlank(sub, remote)) return { added: 0, replaced: 0, removed: 0, quiet: 0, bytes: 0, empty: true, ...base };
-  const plan = buildPlan(sub, snap, remote, deps.now, deps.newId);
+  const aligned = alignCategoryIds(sub, snap, remote.packs, deps.now);
+  const plan = buildPlan(sub, aligned.snap, remote, deps.now, deps.newId);
   const added = plan.tasks.filter((t) => t.kind === 'new').length;
   return {
     added,
     replaced: plan.tasks.length - added,
     removed: sub.deleteRemoved ? plan.gone.length : 0,
-    quiet: plan.catOps.length + plan.immediate.length + plan.removeCats.length,
+    quiet: aligned.ops.length + plan.catOps.length + plan.immediate.length + plan.removeCats.length,
     bytes: plan.tasks.reduce((n, t) => n + (t.rs.size ?? 0), 0),
     empty: remote.total === 0,
     ...base,
@@ -606,8 +712,13 @@ export async function syncSubscription(
     return { added: 0, updated: 0, removed: 0, failed: 0, errors, packs: packs.length, claimed: 0 };
   }
 
-  // 2. 比对：先把分类建好、把不用下载的改动做掉
-  const plan = buildPlan(sub, snap, remote, now, newId);
+  // 2. 比对：内置默认表情包先把认领来的分类换成固定编号，再把分类建好、把不用下载的改动做掉
+  const aligned = alignCategoryIds(sub, snap, packs, now);
+  if (aligned.ops.length > 0) {
+    apply(aligned.ops);
+    deps.onMoved?.(aligned.moved);
+  }
+  const plan = buildPlan(sub, aligned.snap, remote, now, newId);
   apply(plan.catOps);
   apply(plan.immediate);
   const { tasks } = plan;
@@ -721,5 +832,14 @@ export async function syncSubscription(
     },
   ]);
   onProgress?.({ phase: 'done', done: total, total });
-  return { added, updated, removed, failed, errors, packs: packs.length, claimed: plan.claimed };
+  return {
+    added,
+    updated,
+    removed,
+    failed,
+    errors,
+    packs: packs.length,
+    claimed: plan.claimed,
+    ...(aligned.ops.length > 0 ? { movedCategories: aligned.moved } : {}),
+  };
 }

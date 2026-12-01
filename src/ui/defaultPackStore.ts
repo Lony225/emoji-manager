@@ -42,6 +42,11 @@ export interface DefaultPackState {
   dismissed?: string;
   admin: AdminSession | null;
   publish: PublishState;
+  /**
+   * 这次运行期间换过编号的分类（旧编号 → 新编号）：同步时认领来的分类会换成固定编号，
+   * 界面上按编号记着的东西（上传对话框里选中的分类等）据此跟过去
+   */
+  movedCategories: Record<string, string>;
   patch: (p: Partial<Omit<DefaultPackState, 'patch' | 'patchPublish'>>) => void;
   patchPublish: (p: Partial<PublishState>) => void;
 }
@@ -52,6 +57,7 @@ export const useDefaultPackStore = create<DefaultPackState>()((set) => ({
   updating: false,
   admin: null,
   publish: { running: false, cancelRequested: false },
+  movedCategories: {},
   patch: (p) => set(p),
   patchPublish: (p) => set((s) => ({ publish: { ...s.publish, ...p } })),
 }));

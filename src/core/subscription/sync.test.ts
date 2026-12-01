@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { stableId } from '../ids';
 import { applyOps } from '../ops';
 import type { Category, Sticker, Subscription, Tombstone } from '../types';
 import { previewSubscription, syncSubscription, type SyncDeps } from './sync';
@@ -54,6 +55,8 @@ function harness(routes: Record<string, string | Uint8Array>, world?: Partial<Wo
   let state: World = { categories: [], stickers: [], subscriptions: [makeSub(MANIFEST)], deleted: [], ...world };
   let seq = 0;
   let clock = 1000;
+  /** 同步过程中通知出来的“分类换了编号” */
+  const moves: Record<string, string>[] = [];
   const deps: SyncDeps = {
     platform: fp.platform,
     now: () => ++clock,
@@ -62,10 +65,12 @@ function harness(routes: Record<string, string | Uint8Array>, world?: Partial<Wo
       state = applyOps(state, ops);
     },
     concurrency: 2,
+    onMoved: (m) => moves.push(m),
   };
   return {
     ...fp,
     deps,
+    moves,
     get state() {
       return state;
     },
@@ -511,37 +516,158 @@ describe('内置的默认表情包（builtin + flat）', () => {
     expect(await h.preview()).toMatchObject({ added: 0, replaced: 0, removed: 0, quiet: 0 });
   });
 
-  it('管理员本机：原有的分类按路径认领、图片按内容认领，结构不变、一张不下', async () => {
+  const fid = (key: string) => stableId('cat', 'sub1', key);
+  /** 这四级分类的固定编号 */
+  const FIXED = { pp: fid('group:皮皮'), yp: fid('group:皮皮 / 鸭牌'), ca: fid('pA'), cb: fid('pB') };
+  const subSource = (packKey: string, remoteId: string, hash: string, name: string): Sticker['source'] => ({
+    type: 'subscription',
+    subscriptionId: 'sub1',
+    packKey,
+    remoteId,
+    url: `https://h.test/images/${packKey}/${remoteId.slice(1)}.png`,
+    remoteName: name,
+    remoteTags: [],
+    hash,
+  });
+  const treeOf = (h: ReturnType<typeof harness>) =>
+    h.state.categories.map((c) => [c.id, c.name, c.parentId ?? null, c.order, c.packKey ?? null] as const).sort((x, y) => x[3] - y[3]);
+
+  it('管理员本机：原有的分类按路径认领并换成固定编号，图片按内容认领；名字、层级、顺序都不变，一张不下', async () => {
     const cats: Category[] = [
       { id: 'pp', name: '皮皮', createdAt: 0, order: 0 },
       { id: 'yp', name: '鸭牌', createdAt: 0, order: 1, parentId: 'pp' },
       { id: 'ca', name: 'A', createdAt: 0, order: 2, parentId: 'yp' },
       { id: 'cb', name: 'B', createdAt: 0, order: 3, parentId: 'yp' },
-      { id: 'other', name: 'A', createdAt: 0, order: 4 }, // 别处的同名分类：不是同一条路径，不能被拉走
+      { id: 'self', name: '自用', createdAt: 0, order: 4, parentId: 'pp' }, // 不在默认表情包里的子分类：跟着换到新的父分类下
+      { id: 'other', name: 'A', createdAt: 0, order: 5 }, // 别处的同名分类：不是同一条路径，不能被拉走
     ];
-    const h = harness(
-      { [MANIFEST]: siteV1 },
-      { subscriptions: [builtin()], categories: cats, stickers: [localSticker('L1', H1, { categoryId: 'ca', name: '一' }), localSticker('L2', H2, { categoryId: 'cb', name: '二' })] },
-    );
+    const stickers = [
+      localSticker('L1', H1, { categoryId: 'ca', name: '一' }),
+      localSticker('L2', H2, { categoryId: 'cb', name: '二' }),
+      localSticker('mine', H3, { categoryId: 'yp', name: '自己放在鸭牌里的' }),
+    ];
+    const h = harness({ [MANIFEST]: siteV1 }, { subscriptions: [builtin()], categories: cats, stickers });
     const p = await h.preview();
     expect(p).toMatchObject({ added: 0, replaced: 0, removed: 0 });
     expect(p.quiet).toBeGreaterThan(0);
+    expect(h.state.categories.map((c) => c.id)).toEqual(['pp', 'yp', 'ca', 'cb', 'self', 'other']); // 预览不动资料
     const r = await h.run();
     expect(r).toMatchObject({ added: 0, claimed: 2, failed: 0, removed: 0 });
     expect(h.requests).toEqual([MANIFEST, MANIFEST]);
-    expect(h.state.categories).toHaveLength(5);
-    const by = (id: string) => h.state.categories.find((c) => c.id === id)!;
-    expect(by('pp')).toMatchObject({ packKey: 'group:皮皮', subscriptionId: 'sub1' });
-    expect(by('pp').parentId).toBeUndefined();
-    expect(by('yp')).toMatchObject({ packKey: 'group:皮皮 / 鸭牌', parentId: 'pp' });
-    expect(by('ca')).toMatchObject({ packKey: 'pA', parentId: 'yp' });
-    expect(by('cb')).toMatchObject({ packKey: 'pB', parentId: 'yp' });
-    expect(by('other').subscriptionId).toBeUndefined();
+    // 四级分类换成了固定编号，并且马上通知出来（界面要把当前打开的分类跟过去）
+    expect(r.movedCategories).toEqual(FIXED);
+    expect(h.moves).toEqual([FIXED]);
+    expect(treeOf(h)).toEqual([
+      [FIXED.pp, '皮皮', null, 0, 'group:皮皮'],
+      [FIXED.yp, '鸭牌', FIXED.pp, 1, 'group:皮皮 / 鸭牌'],
+      [FIXED.ca, 'A', FIXED.yp, 2, 'pA'],
+      [FIXED.cb, 'B', FIXED.yp, 3, 'pB'],
+      ['self', '自用', FIXED.pp, 4, null],
+      ['other', 'A', null, 5, null],
+    ]);
+    // 表情自己的编号不变，只是跟着分类改了指向
     expect(h.state.stickers.map((s) => [s.id, s.categoryId, s.source.type])).toEqual([
-      ['L1', 'ca', 'subscription'],
-      ['L2', 'cb', 'subscription'],
+      ['L1', FIXED.ca, 'subscription'],
+      ['L2', FIXED.cb, 'subscription'],
+      ['mine', FIXED.yp, 'local'],
+    ]);
+    // 旧编号留下删除记录：局域网同步会把“换了编号”带到别的设备
+    expect(h.state.deleted.filter((t) => t.kind === 'category').map((t) => t.id).sort()).toEqual(['ca', 'cb', 'pp', 'yp']);
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 0, quiet: 0 });
+    expect((await h.run()).movedCategories).toBeUndefined();
+    // 和一台全新下载的设备是同一套分类编号
+    const fresh = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    await fresh.run();
+    expect(fresh.state.categories.map((c) => c.id).sort()).toEqual(Object.values(FIXED).sort());
+  });
+
+  it('之前已经认领过（分类关联着，但还是原来的随机编号）：下次同步换成固定编号，改过的名字和关联信息都保留', async () => {
+    const linked = (id: string, name: string, order: number, packKey: string, remoteName: string, parentId?: string): Category => ({
+      id,
+      name,
+      createdAt: 5,
+      order,
+      subscriptionId: 'sub1',
+      packKey,
+      remoteName,
+      ...(parentId ? { parentId } : {}),
+    });
+    const cats = [
+      linked('pp', '皮皮', 0, 'group:皮皮', '皮皮'),
+      linked('yp', '鸭牌', 1, 'group:皮皮 / 鸭牌', '鸭牌', 'pp'),
+      linked('ca', '我改的 A', 2, 'pA', 'A', 'yp'), // 用户改过名
+      linked('cb', 'B', 3, 'pB', 'B', 'yp'),
+    ];
+    const stickers = [
+      localSticker('S1', H1, { categoryId: 'ca', name: '一', source: subSource('pA', 's1', H1, '一') }),
+      localSticker('S2', H2, { categoryId: 'cb', name: '二', source: subSource('pB', 's2', H2, '二') }),
+    ];
+    const h = harness({ [MANIFEST]: siteV1 }, { subscriptions: [builtin()], categories: cats, stickers });
+    // 4 个分类各一建一删（8）+ 3 个子分类改挂到新的父分类（鸭牌、A、B）+ 2 张表情改指向，除此之外没有别的改动
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 0, replaced: 0, quiet: 13 });
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, claimed: 0, updated: 0, removed: 0, failed: 0, movedCategories: FIXED });
+    expect(h.requests).toEqual([MANIFEST, MANIFEST]);
+    expect(treeOf(h)).toEqual([
+      [FIXED.pp, '皮皮', null, 0, 'group:皮皮'],
+      [FIXED.yp, '鸭牌', FIXED.pp, 1, 'group:皮皮 / 鸭牌'],
+      [FIXED.ca, '我改的 A', FIXED.yp, 2, 'pA'],
+      [FIXED.cb, 'B', FIXED.yp, 3, 'pB'],
+    ]);
+    expect(h.state.categories.find((c) => c.id === FIXED.ca)).toMatchObject({ subscriptionId: 'sub1', remoteName: 'A', createdAt: 5 });
+    expect(h.state.stickers.map((s) => [s.id, s.categoryId, s.source.type])).toEqual([
+      ['S1', FIXED.ca, 'subscription'],
+      ['S2', FIXED.cb, 'subscription'],
     ]);
     expect(await h.preview()).toMatchObject({ added: 0, removed: 0, quiet: 0 });
+  });
+
+  it('已经多出了一套（本机关联着旧编号的，另一台设备又同步来一套固定编号的）：并成一套', async () => {
+    const cats: Category[] = [
+      // 本机认领的那一套：旧编号，关联着
+      { id: 'pp', name: '皮皮', createdAt: 5, order: 0, subscriptionId: 'sub1', packKey: 'group:皮皮', remoteName: '皮皮' },
+      { id: 'yp', name: '鸭牌', createdAt: 5, order: 1, parentId: 'pp', subscriptionId: 'sub1', packKey: 'group:皮皮 / 鸭牌', remoteName: '鸭牌' },
+      { id: 'ca', name: 'A', createdAt: 5, order: 2, parentId: 'yp', subscriptionId: 'sub1', packKey: 'pA', remoteName: 'A' },
+      { id: 'cb', name: 'B', createdAt: 5, order: 3, parentId: 'yp', subscriptionId: 'sub1', packKey: 'pB', remoteName: 'B' },
+      // 另一台设备下载后经局域网同步过来的那一套：固定编号，到本机是普通分类
+      { id: FIXED.pp, name: '皮皮', createdAt: 900, order: 10 },
+      { id: FIXED.yp, name: '鸭牌', createdAt: 900, order: 11, parentId: FIXED.pp },
+      { id: FIXED.ca, name: 'A', createdAt: 900, order: 12, parentId: FIXED.yp },
+      { id: FIXED.cb, name: 'B', createdAt: 900, order: 13, parentId: FIXED.yp },
+    ];
+    const stickers = [
+      localSticker('S1', H1, { categoryId: 'ca', name: '一', source: subSource('pA', 's1', H1, '一') }), // 还在旧的那套里
+      localSticker('S2', H2, { categoryId: FIXED.cb, name: '二', source: subSource('pB', 's2', H2, '二') }), // 合并时被带到了新的那套里
+    ];
+    const h = harness({ [MANIFEST]: siteV1 }, { subscriptions: [builtin()], categories: cats, stickers });
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, removed: 0, failed: 0, movedCategories: FIXED });
+    expect(h.requests).toEqual([MANIFEST]);
+    // 只剩一套：固定编号，顺序、创建时间沿用本机原来那套的，全部关联着
+    expect(treeOf(h)).toEqual([
+      [FIXED.pp, '皮皮', null, 0, 'group:皮皮'],
+      [FIXED.yp, '鸭牌', FIXED.pp, 1, 'group:皮皮 / 鸭牌'],
+      [FIXED.ca, 'A', FIXED.yp, 2, 'pA'],
+      [FIXED.cb, 'B', FIXED.yp, 3, 'pB'],
+    ]);
+    expect(h.state.categories.every((c) => c.subscriptionId === 'sub1' && c.createdAt === 5)).toBe(true);
+    expect(h.state.stickers.map((s) => [s.id, s.categoryId])).toEqual([
+      ['S1', FIXED.ca],
+      ['S2', FIXED.cb],
+    ]);
+    expect(h.state.deleted.filter((t) => t.kind === 'category').map((t) => t.id).sort()).toEqual(['ca', 'cb', 'pp', 'yp']);
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 0, quiet: 0 });
+  });
+
+  it('普通订阅认领的分类不换编号（只有内置默认表情包才用固定编号）', async () => {
+    const plain = harness(
+      { [MANIFEST]: v1, 'https://h.test/p/a.png': PNG, 'https://h.test/p/b.gif': PNG },
+      { categories: [{ id: 'local', name: '猫猫', createdAt: 0, order: 0 }] },
+    );
+    const r = await plain.run();
+    expect(r.movedCategories).toBeUndefined();
+    expect(plain.moves).toEqual([]);
+    expect(plain.state.categories.map((c) => c.id)).toEqual(['local']);
   });
 
   it('服务器上还没有内容（或清单空了）：不报错，也不把本机已有的删掉', async () => {

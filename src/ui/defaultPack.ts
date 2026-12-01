@@ -148,6 +148,44 @@ export async function checkDefaultPack(mode: 'startup' | 'auto' | 'manual' = 'au
   announced = sig;
 }
 
+// ---------------------------------------------------------------- 分类换了编号之后，界面跟过去
+
+const PUBLISH_PREFS_KEY = 'emoji.defaultPack.publish.v1';
+
+/** 上传同步对话框上次选的分类和选项（存在本机） */
+export function loadPublishPrefs(): { rootId?: string; prune: boolean } {
+  try {
+    const raw = JSON.parse(localStorage.getItem(PUBLISH_PREFS_KEY) ?? 'null') as { rootId?: unknown; prune?: unknown } | null;
+    return { rootId: typeof raw?.rootId === 'string' ? raw.rootId : undefined, prune: raw?.prune !== false };
+  } catch {
+    return { prune: true };
+  }
+}
+
+export function savePublishPrefs(rootId: string, prune: boolean): void {
+  try {
+    localStorage.setItem(PUBLISH_PREFS_KEY, JSON.stringify({ rootId, prune }));
+  } catch {
+    /* 记不住也不要紧 */
+  }
+}
+
+/**
+ * 同步时认领来的分类会换成固定编号（见 sync.ts 的 alignCategoryIds）。旧编号马上就不存在了：
+ * 正打开着的分类、上传对话框记住的分类都按“旧 → 新”跟过去，不然用户会看到当前分类突然变空。
+ */
+function followMovedCategories(moved: Record<string, string>): void {
+  const store = useDefaultPackStore.getState();
+  store.patch({ movedCategories: { ...store.movedCategories, ...moved } });
+  const view = useUiStore.getState().filter.view;
+  if (view.kind === 'category' && moved[view.id]) {
+    const id = moved[view.id];
+    useUiStore.setState((s) => ({ filter: { ...s.filter, view: { ...view, id } } }));
+  }
+  const prefs = loadPublishPrefs();
+  if (prefs.rootId && moved[prefs.rootId]) savePublishPrefs(moved[prefs.rootId], prefs.prune);
+}
+
 /** 下载更新（就是把默认表情包这条订阅同步一次）。silent：不冒泡提示（自动做掉的小改动） */
 export async function updateDefaultPack(opts: { silent?: boolean } = {}): Promise<SyncResult | null> {
   const store = useDefaultPackStore.getState();
@@ -156,7 +194,7 @@ export async function updateDefaultPack(opts: { silent?: boolean } = {}): Promis
   ensureSubscription();
   store.patch({ updating: true, error: undefined });
   try {
-    const result = await useLibraryStore.getState().syncSubscription(DEFAULT_PACK_ID);
+    const result = await useLibraryStore.getState().syncSubscription(DEFAULT_PACK_ID, { onMoved: followMovedCategories });
     // 同步完再比对一次：正常已经没有差异；有没下载成功的会留在这里，可以再点一次
     const preview = await useLibraryStore
       .getState()

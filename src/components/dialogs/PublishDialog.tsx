@@ -2,32 +2,13 @@ import { useMemo, useState } from 'react';
 import { useLibraryStore } from '../../core/store';
 import { useUiStore } from '../../ui/uiStore';
 import { useDefaultPackStore } from '../../ui/defaultPackStore';
-import { cancelUpload, openAdminLogin, planUpload, resetUpload, sourceHost, startUpload } from '../../ui/defaultPack';
+import { cancelUpload, loadPublishPrefs, openAdminLogin, planUpload, resetUpload, savePublishPrefs, sourceHost, startUpload } from '../../ui/defaultPack';
 import { planIsEmpty, type PublishPlan, type PublishProgress } from '../../core/publish';
 import { categoryCountsWithChildren, flattenTree } from '../../core/selectors';
 import { errorMessage } from '../../core/subscription/sync';
 import { formatBytes } from '../../core/images';
 import { Modal } from '../Dialog';
 import { Icon, Spinner } from '../../ui/icons';
-
-const PREFS_KEY = 'emoji.defaultPack.publish.v1';
-
-function loadPrefs(): { rootId?: string; prune: boolean } {
-  try {
-    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? 'null') as { rootId?: unknown; prune?: unknown } | null;
-    return { rootId: typeof raw?.rootId === 'string' ? raw.rootId : undefined, prune: raw?.prune !== false };
-  } catch {
-    return { prune: true };
-  }
-}
-
-function savePrefs(rootId: string, prune: boolean): void {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify({ rootId, prune }));
-  } catch {
-    /* 记不住也不要紧 */
-  }
-}
 
 const PHASE_TEXT: Record<PublishProgress['phase'], string> = {
   packs: '正在准备表情包',
@@ -54,6 +35,7 @@ export function PublishDialog({ rootId: initialRoot }: { rootId?: string }) {
   const source = useDefaultPackStore((s) => s.source);
   const admin = useDefaultPackStore((s) => s.admin);
   const publish = useDefaultPackStore((s) => s.publish);
+  const movedCategories = useDefaultPackStore((s) => s.movedCategories);
 
   const options = useMemo(() => {
     const counts = categoryCountsWithChildren(stickers, categories);
@@ -62,11 +44,10 @@ export function PublishDialog({ rootId: initialRoot }: { rootId?: string }) {
       .filter((o) => o.count > 0);
   }, [categories, stickers]);
 
-  const prefs = useMemo(loadPrefs, []);
-  const [rootId, setRootId] = useState(() => {
-    const want = initialRoot ?? prefs.rootId;
-    return want && options.some((o) => o.id === want) ? want : (options[0]?.id ?? '');
-  });
+  const prefs = useMemo(loadPublishPrefs, []);
+  const [pickedRoot, setRootId] = useState(() => initialRoot ?? prefs.rootId ?? '');
+  // 选中的分类如果刚被换了编号（上传完本机认领时会换），跟到新的编号上；实在找不到就用第一个
+  const rootId = [pickedRoot, movedCategories[pickedRoot]].find((id) => id && options.some((o) => o.id === id)) ?? options[0]?.id ?? '';
   const [prune, setPrune] = useState(prefs.prune);
   const [plan, setPlan] = useState<PublishPlan | null>(null);
   const [planning, setPlanning] = useState(false);
@@ -80,7 +61,7 @@ export function PublishDialog({ rootId: initialRoot }: { rootId?: string }) {
     if (!rootId) return;
     setPlanning(true);
     setPlanError('');
-    savePrefs(rootId, prune);
+    savePublishPrefs(rootId, prune);
     try {
       setPlan(await planUpload(rootId, prune));
     } catch (e) {

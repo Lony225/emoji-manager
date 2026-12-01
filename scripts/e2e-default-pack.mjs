@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Cdp, assertEq, captureTo, check, closeApp, findPage, launchApp, results, sleep } from './e2e-lib.mjs';
+import { Cdp, assertEq, captureTo, check, checkStayedInBackground, closeApp, findPage, launchApp, protocolHandler, results, sleep, startForegroundWatch } from './e2e-lib.mjs';
 
 const SITE_PORT = 8790;
 const PORT_A = 9333;
@@ -48,7 +48,7 @@ export async function runDefaultPackScenario({ root }) {
   const snapshot = (cdp) =>
     cdp.eval(`(() => { const s = window.__emojiStore.getState();
       const pathOf = (c) => { const out = []; for (let x = c; x; x = s.categories.find((p) => p.id === x.parentId)) out.unshift(x.name); return out.join(' / '); };
-      const cats = {}; for (const c of s.categories) cats[pathOf(c)] = s.stickers.filter((x) => x.categoryId === c.id).map((x) => x.name).sort();
+      const cats = {}; for (const c of [...s.categories].sort((x, y) => (pathOf(x) < pathOf(y) ? -1 : 1))) cats[pathOf(c)] = s.stickers.filter((x) => x.categoryId === c.id).map((x) => x.name).sort();
       return { cats, total: s.stickers.length, fromPack: s.stickers.filter((x) => x.source.type === 'subscription' && x.source.subscriptionId === 'default-pack').length,
         files: s.stickers.map((x) => x.file).sort().join(','), sub: s.subscriptions.find((x) => x.id === 'default-pack') ?? null }; })()`);
   const packStore = (cdp) =>
@@ -87,6 +87,12 @@ export async function runDefaultPackScenario({ root }) {
     assertEq('B 组导入 2 张', (await importInto(a, ['dog-happy.gif', 'dog-love.png'], ids.cb)).added, 2);
     assertEq('自用导入 1 张', (await importInto(a, ['cat-angry.png'], ids.self)).added, 1);
     const beforeA = await snapshot(a);
+    /** 皮皮 → 鸭牌 → A / B 和“自用”现在各自的编号（按路径找）：认领时默认表情包的那几级会换成固定编号 */
+    const categoryIds = (cdp) =>
+      cdp.eval(`(() => { const s = window.__emojiStore.getState(); const find = (name, parentId) => s.categories.find((c) => c.name === name && (c.parentId ?? null) === parentId)?.id ?? null;
+        const pp = find('皮皮', null); const yp = find('鸭牌', pp); return { pp, yp, ca: find('A', yp) ?? find('A 组', yp), cb: find('B', yp), self: find('自用', pp) }; })()`);
+    // 打开“鸭牌”这个分类：待会儿它换编号的时候，界面应该跟过去，而不是突然变空
+    await a.eval(`window.__uiStore.getState().setView({ kind: 'category', id: '${ids.yp}' })`);
 
     // ---- A：管理员登录
     const noLogin = await jsThrows(a, `window.__defaultPackActions.planUpload('${ids.yp}', true)`);
@@ -145,6 +151,18 @@ export async function runDefaultPackScenario({ root }) {
     const afterA = await snapshot(a);
     check('认领后分类结构、表情、文件都没变', JSON.stringify(afterA.cats) === JSON.stringify(beforeA.cats) && afterA.total === 6 && afterA.files === beforeA.files, JSON.stringify(afterA.cats));
     assertEq('5 张成为默认表情包的表情，“自用”那张还是本地的', afterA.fromPack, 5);
+    // 认领来的分类换成固定编号（别的设备下载时用的就是这套编号）；“自用”不是默认表情包的，不换
+    const idsNow = await categoryIds(a);
+    check(
+      '认领时默认表情包的四级分类换成了固定编号，“自用”没换',
+      ['pp', 'yp', 'ca', 'cb'].every((k) => /^[0-9a-f]{32}$/.test(idsNow[k] ?? '') && idsNow[k] !== ids[k]) && idsNow.self === ids.self,
+      JSON.stringify({ before: ids, now: idsNow }),
+    );
+    await sleep(300);
+    const viewA = await a.eval('(() => { const v = window.__uiStore.getState().filter.view; return { kind: v.kind, id: v.id ?? null, visible: window.__emojiActions.getVisibleOrder().length, title: document.querySelector(".main")?.textContent?.includes("鸭牌") ?? false }; })()');
+    check('正打开着的“鸭牌”分类跟到了新编号上，里面的 5 张还在眼前', viewA.kind === 'category' && viewA.id === idsNow.yp && viewA.visible === 5, JSON.stringify(viewA));
+    Object.assign(ids, idsNow);
+    await a.eval("window.__uiStore.getState().setView({ kind: 'all' })");
     assertEq('A 没有下载任何图片', imageHits.length, 0);
     await a.eval("window.__defaultPackActions.checkDefaultPack('manual')");
     await idle(a, 'A 空闲');
@@ -188,6 +206,8 @@ export async function runDefaultPackScenario({ root }) {
     check('默认表情包的表情用固定编号，文件名跟着编号走（每台设备上都一样，局域网同步时对得上）', idsB.every(([id, file, ext]) => /^[0-9a-f]{32}$/.test(id) && file === `stickers/${id}.${ext}`), JSON.stringify(idsB[0]));
     const dupImport = await importInto(b, ['dog-love.png'], null);
     check('再导入一张默认表情包里已有的图：不会多出一份', dupImport.added === 0 && dupImport.skipped === 1 && (await snapshot(b)).total === 5, JSON.stringify(dupImport));
+    const catIdsB = await categoryIds(b);
+    check('B 自己下载得到的分类编号和管理员那台的一样（之后做局域网同步对得上，不会多出一套）', ['pp', 'yp', 'ca', 'cb'].every((k) => catIdsB[k] && catIdsB[k] === ids[k]), JSON.stringify({ a: ids, b: catIdsB }));
     await b.waitFor("document.querySelector('.dialog .body')?.textContent.includes('已经是最新的') ? 1 : 0", 10000, '提示框变成“已经是最新的”');
     check('更新完顶栏的按钮消失', (await b.eval("document.querySelectorAll('.pack-update').length")) === 0);
     await b.eval('window.__uiStore.getState().closeDialog()');
@@ -307,7 +327,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (!existsSync(path.join(root, 'examples', 'subscription', 'images', 'cat-love.gif'))) {
     execFileSync(process.execPath, ['scripts/make-samples.mjs'], { cwd: root, stdio: 'inherit' });
   }
+  // 测试在后台跑：盯着系统的前台窗口，最后核对测试的应用全程没有跑到前台；也不许改系统里 emojimanager:// 链接的登记
+  await startForegroundWatch();
+  const protocolBefore = protocolHandler();
   await runDefaultPackScenario({ root });
+  console.log('\n不打扰');
+  checkStayedInBackground();
+  check('没有改动系统里 emojimanager:// 链接的登记', protocolHandler() === protocolBefore, protocolHandler());
   console.log(results.failures === 0 ? '\n全部通过' : `\n${results.failures} 项失败`);
   process.exit(results.failures === 0 ? 0 : 1);
 }

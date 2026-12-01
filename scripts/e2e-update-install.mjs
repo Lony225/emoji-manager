@@ -5,14 +5,15 @@
 //
 // 测试安装包和正式包只差几个标识：appId、productName（可执行文件名、数据目录）、快捷方式名、包名（更新缓存目录）都带 E2E，
 // 装到 .e2e-tmp 下的临时目录，所以不会碰到本机正式安装的表情包管理器和它的资料；跑完会静默卸载并清理。
-// 应用启动时会把自己登记为 emojimanager:// 的处理程序，脚本会把原来的登记值存下来、结束时恢复。
+// 测试版认得出自己（产品名 / 可执行文件名带 E2E）：窗口放在屏幕之外不抢焦点，不连线上的默认表情包服务器，
+// 也不把自己登记成 emojimanager:// 的处理程序；脚本仍会把原来的登记值存下来、结束时核对并恢复。
 // 安装 / 卸载都是静默的，期间请不要手动打开测试版应用。
 import { spawn, execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSampleServer } from './serve-samples.mjs';
-import { Cdp, check, findPage, results, sleep, waitUntil, writeLatestYml } from './e2e-lib.mjs';
+import { Cdp, backgroundEnv, check, checkStayedInBackground, findPage, results, sleep, startForegroundWatch, waitUntil, watchProcess, writeLatestYml } from './e2e-lib.mjs';
 
 if (process.platform !== 'win32') {
   console.error('只能在 Windows 上跑');
@@ -136,14 +137,23 @@ async function settleKilled() {
   }
 }
 
-/** 启动安装好的应用（带调试端口、独立数据目录），连上主窗口；带单实例锁撞车时的一次重试 */
-async function launchInstalled() {
-  // 默认表情包关掉：这个测试只管安装和升级，不去连表情包服务器
-  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none' };
+/**
+ * 启动安装好的应用（带调试端口、独立数据目录），连上主窗口；带单实例锁撞车时的一次重试。
+ * bare：不带“后台运行”“关掉默认表情包”这两个环境变量（安装程序自动拉起新版时就是这样），用来核对测试版自己认得出自己；
+ * 这时加 --hidden（不打开主窗口），万一没认出来也不会弹到面前。
+ */
+async function launchInstalled({ bare = false } = {}) {
+  // 默认表情包关掉：这个测试只管安装和升级，不去连表情包服务器。窗口在后台（屏幕之外、不抢焦点）
+  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', ...backgroundEnv() };
   delete env.ELECTRON_RUN_AS_NODE;
+  if (bare) {
+    delete env.EMOJI_DEFAULT_SOURCE;
+    delete env.EMOJI_E2E_BACKGROUND;
+  }
+  const argv = [`--remote-debugging-port=${PORT}`, ...(bare ? ['--hidden'] : [])];
   for (let attempt = 0; attempt < 2; attempt++) {
     await settleKilled();
-    const child = spawn(exe, [`--remote-debugging-port=${PORT}`], { env, stdio: 'ignore', detached: true });
+    const child = spawn(exe, argv, { env, stdio: 'ignore', detached: true });
     child.unref();
     try {
       const page = await findPage('main', PORT, 30000);
@@ -198,6 +208,11 @@ try {
   }
   console.log(`  旧版安装包：${oldInstaller}\n  新版安装包：${newInstaller}`);
 
+  // 测试版的窗口全程在后台：盯着系统的前台窗口，最后核对从测试安装目录启动的程序没有跑到前台
+  // （包括安装程序装完自己拉起来的那一次：它带不上环境变量，应用按产品名认出自己是测试版）
+  await startForegroundWatch();
+  watchProcess(exe);
+
   // 1. 伪装的发布目录：latest.yml + 新版安装包 + 两个版本的 blockmap（有旧版的缓存时走增量下载）
   const feed = writeLatestYml(feedDir, newVersion, newInstaller);
   copyFileSync(newInstaller, path.join(feedDir, feed.name));
@@ -225,6 +240,7 @@ try {
   console.log('\n启动旧版并下载更新…');
   let cdp = await launchInstalled();
   check('安装版报告支持内置更新', (await cdp.eval('window.emojiBridge.installUpdates')) === true);
+  check('测试版没有把自己登记成 emojimanager:// 的处理程序', readProtocolHandler() === protocolBefore, readProtocolHandler());
   // 留一条设置，装完后核对数据没丢
   await cdp.eval("window.__emojiStore.getState().updateSettings({ gridSize: 'small' })");
   const t0 = Date.now();
@@ -255,6 +271,18 @@ try {
   check('升级后用户数据保留', gridSize === 'small', String(gridSize));
   check('新版启动后状态为空闲（没有待装的更新）', (await cdp.eval('window.emojiBridge.updateState().then(s => s.phase)')) === 'idle');
   await quitApp(cdp);
+
+  // 5. 安装程序自动拉起新版时带不上环境变量，测试版得靠名字认出自己。这个会话里不一定有自动拉起，所以专门核对一次：
+  //    不带那两个环境变量、隐藏启动（--hidden 不打开主窗口，万一没认出来也不会弹到面前），看窗口的位置和默认表情包的源
+  console.log('\n测试版认得出自己…');
+  cdp = await launchInstalled({ bare: true });
+  const self = await cdp.eval(
+    '({ x: window.screenX, y: window.screenY, left: screen.availLeft, top: screen.availTop, w: screen.availWidth, h: screen.availHeight, source: window.emojiBridge.defaultPackSource ?? null })',
+  );
+  check('不带环境变量：窗口也摆在屏幕之外', self.x >= self.left + self.w || self.y >= self.top + self.h, `窗口 (${self.x}, ${self.y})，屏幕 ${self.w}×${self.h}`);
+  check('不带环境变量：也不连线上的默认表情包服务器', self.source === 'none', String(self.source));
+  check('不带环境变量：也没有把自己登记成 emojimanager:// 的处理程序', readProtocolHandler() === protocolBefore, readProtocolHandler());
+  await quitApp(cdp);
 } catch (e) {
   results.failures++;
   console.error('\n测试中断：', e.message);
@@ -276,5 +304,6 @@ try {
   check('协议处理程序已恢复', readProtocolHandler() === protocolBefore, readProtocolHandler());
 }
 
+checkStayedInBackground();
 console.log(results.failures === 0 ? '\n全部通过' : `\n${results.failures} 项失败`);
 process.exit(results.failures === 0 ? 0 : 1);
