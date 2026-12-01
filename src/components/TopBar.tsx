@@ -8,6 +8,7 @@ import { SUBSCRIPTIONS_ENABLED } from '../core/features';
 import { DEFAULT_PACK_ID } from '../core/defaultPack';
 import { hasUpdate, useDefaultPackStore } from '../ui/defaultPackStore';
 import { Icon, Spinner } from '../ui/icons';
+import appMark from '../assets/app-mark.png';
 
 export function TopBar() {
   const query = useUiStore((s) => s.filter.query);
@@ -98,7 +99,7 @@ export function TopBar() {
       )}
       <div className="brand">
         <span className="brand-mark">
-          <Icon name="smile" size={17} strokeWidth={2.2} />
+          <img src={appMark} alt="" draggable={false} />
         </span>
         <span className="brand-text">表情包</span>
       </div>

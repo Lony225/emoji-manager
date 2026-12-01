@@ -70,6 +70,11 @@ async function main() {
     console.log('\n第一次启动');
     const platformKind = await cdp.eval('document.title');
     check('窗口标题', platformKind === '表情包管理器', platformKind);
+    // 左上角的标志是应用图标里的那个表情（一张图片，scripts/make-icons.mjs 生成的）；图标用的是别人的素材，出处和许可证要随应用带着
+    const markWidth = await cdp.waitFor("(() => { const i = document.querySelector('.topbar .brand-mark img'); return i && i.complete && i.naturalWidth > 0 ? i.naturalWidth : 0; })()", 5000, '左上角的标志').catch(() => 0);
+    check('左上角的标志图片显示出来了', markWidth > 0, `图片 ${markWidth} 像素宽`);
+    const notice = await cdp.eval("fetch('third-party-licenses.txt').then((r) => (r.ok ? r.text() : '')).catch(() => '')");
+    check('图标素材的出处和许可证随应用带着', /Fluent Emoji/.test(notice) && /MIT License/.test(notice) && /Copyright \(c\) Microsoft Corporation/.test(notice), `${notice.length} 个字符`);
 
     // 导入本地图片（两次，第二次应被去重）
     const png = readFileSync(path.join(ROOT, 'examples', 'subscription', 'images', 'cat-happy.png')).toString('base64');
@@ -849,6 +854,7 @@ async function main() {
     const fcdp = await Cdp.connect(floatPage.webSocketDebuggerUrl);
     await fcdp.waitFor('window.__emojiStore && window.__emojiStore.getState().loaded', 20000, '浮窗资料加载完成');
     assertEq('浮窗识别自己的角色', await fcdp.eval('document.documentElement.dataset.window'), 'float');
+    check('浮窗左上角的标志图片显示出来了', (await fcdp.waitFor("(() => { const i = document.querySelector('.float-bar .brand-mark img'); return i && i.complete && i.naturalWidth > 0 ? 1 : 0; })()", 5000, '浮窗的标志').catch(() => 0)) === 1);
     assertEq('浮窗读到同一份资料', await fcdp.eval('window.__emojiStore.getState().stickers.length'), totalAfterImports);
     assertEq('浮窗是只读窗口', await fcdp.eval('window.__emojiStore.getState().saveBlocked'), true);
     await fcdp.waitFor("document.querySelector('.float .search input') === document.activeElement", 5000, '浮窗搜索框聚焦');

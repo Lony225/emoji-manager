@@ -154,16 +154,19 @@ a {
   margin-right: 6px;
 }
 
+/* 左上角的标志：就是应用图标里的那个表情（不带底），图片由 scripts/make-icons.mjs 生成 */
 .brand-mark {
   width: 24px;
   height: 24px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  display: grid;
-  place-items: center;
-  font-size: 14px;
-  line-height: 1;
+  flex: none;
+  display: block;
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  user-select: none;
 }
 
 .search {

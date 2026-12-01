@@ -121,7 +121,8 @@ Windows 安装版和 macOS 的安装包里自带一套默认表情包（现在�
 
 ```bash
 pnpm install
-pnpm samples          # 生成示例表情和应用图标
+pnpm samples          # 生成示例表情和示例订阅清单
+pnpm icons            # 用 build/icon-src/ 里的素材重新生成各处的图标（换图标时才用，见那里的说明）
 pnpm dev:electron     # 桌面版开发模式（热更新）
 pnpm dev              # 浏览器版：http://localhost:5173
 pnpm serve:samples    # 本地示例订阅源：http://127.0.0.1:8787/pack.json
@@ -188,6 +189,8 @@ examples/        示例订阅
 ## 致谢
 
 「用模板做表情」使用 [MemeCrafters/meme-generator-rs](https://github.com/MemeCrafters/meme-generator-rs)（MIT）的模板与渲染引擎，素材来自其仓库。
+
+应用图标用的是微软 [Fluent Emoji](https://github.com/microsoft/fluentui-emoji)（MIT，© Microsoft Corporation）里的“融化的脸”。素材、许可证和换图标的办法在 [build/icon-src/](build/icon-src/README.md)，`pnpm icons` 用它生成各处的图标文件。
 
 ## 许可
 

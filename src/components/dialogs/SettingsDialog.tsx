@@ -414,6 +414,9 @@ export function SettingsDialog() {
             </a>
           </>
         )}
+        {/* 图标用的是别人的作品：出处和许可随应用一起带着（许可证全文在安装包里的 third-party-licenses.txt） */}
+        <br />
+        图标来自微软的 Fluent Emoji（© Microsoft Corporation，MIT 许可）。
       </div>
     </Modal>
   );

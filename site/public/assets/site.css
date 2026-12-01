@@ -126,14 +126,12 @@ a {
   white-space: nowrap;
 }
 
+/* 左上角的标志：和应用图标是同一个表情（不带底），图片由仓库里的 scripts/make-icons.mjs 生成 */
 .brand-mark {
   width: 28px;
   height: 28px;
-  border-radius: 8px;
-  background: var(--accent);
-  color: var(--accent-ink);
-  display: grid;
-  place-items: center;
+  flex: none;
+  display: block;
 }
 
 .search {

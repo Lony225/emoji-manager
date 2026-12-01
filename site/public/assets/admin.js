@@ -2,7 +2,6 @@ import { $, h, icon, api, upload, toast, dialog, confirmDialog, promptDialog, co
 
 // active 是侧栏树里选中的节点路径（"分组 / 名称"）；节点可能是一个表情包、一个分组，或两者都是
 const state = { admin: false, site: null, packs: [], tree: buildTree([]), active: null, selection: new Set(), uploading: null, collapsed: new Set() };
-$('#brand-icon').append(icon('smile', 18));
 
 async function refresh() {
   state.site = await api('/api/site');

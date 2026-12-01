@@ -33,7 +33,6 @@ async function load() {
     $('#app').replaceChildren(h('div', { class: 'empty' }, h('h3', {}, '加载失败'), h('p', {}, e.message)));
   }
 }
-$('#brand-icon').append(icon('smile', 18));
 
 // ---------------------------------------------------------------- 导入到桌面应用
 function packUrl(packId) {

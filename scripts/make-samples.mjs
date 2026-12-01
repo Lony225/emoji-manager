@@ -1,4 +1,4 @@
-// 生成示例表情（PNG / GIF）、示例订阅清单和应用图标。
+// 生成示例表情（PNG / GIF）和示例订阅清单。应用图标另由 scripts/make-icons.mjs 生成。
 // 不依赖任何第三方库：自己写 PNG 编码（zlib）和 GIF 编码（LZW）。
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -421,42 +421,8 @@ writeFileSync(
   );
 }
 
-// 应用图标：黄色圆角方块 + 笑脸
-{
-  const s = 512;
-  const c = new Canvas(s, s);
-  c.fill(roundRect(s / 2, s / 2, s * 0.46, s * 0.46, s * 0.22), [255, 210, 51]);
-  const f = face(s, [255, 255, 255, 0], 'happy');
-  // 把脸的线条叠上去（脸本身透明底）
-  const inner = face(Math.round(s * 0.8), [255, 228, 120], 'wink');
-  const off = Math.round(s * 0.1);
-  for (let y = 0; y < inner.h; y++) {
-    for (let x = 0; x < inner.w; x++) {
-      const i = (y * inner.w + x) * 4;
-      if (inner.data[i + 3] > 0) c.set(x + off, y + off, [inner.data[i], inner.data[i + 1], inner.data[i + 2], inner.data[i + 3]]);
-    }
-  }
-  void f;
-  writeFileSync(path.join(ROOT, 'build', 'icon.png'), encodePng(c));
-}
-
-// 托盘图标：小尺寸专用，线条更粗、没有外框，16 px 也能认出是个笑脸
-function trayFace(size) {
-  const c = new Canvas(size, size);
-  const cx = size / 2;
-  const cy = size / 2;
-  const r = size * 0.47;
-  c.fill(circle(cx, cy, r), [255, 196, 60]);
-  const eyeR = Math.max(1.1, size * 0.085);
-  c.fill(circle(cx - r * 0.42, cy - r * 0.22, eyeR), INK);
-  c.fill(circle(cx + r * 0.42, cy - r * 0.22, eyeR), INK);
-  c.fill(arc(cx, cy + r * 0.05, r * 0.5, Math.max(1.6, size * 0.11), Math.PI * 0.18, Math.PI * 0.82), INK);
-  return c;
-}
-for (const s of [16, 20, 24, 32, 40, 48]) {
-  writeFileSync(path.join(ROOT, 'build', `tray-${s}.png`), encodePng(trayFace(s)));
-}
+// 应用图标、托盘图标不在这里生成：它们是 scripts/make-icons.mjs（pnpm icons）用 build/icon-src/ 里的素材生成、提交在仓库里的。
+// 以前这里会顺手画一套黄色笑脸写到 build/icon.png 和 build/tray-*.png——CI 打包前要跑这个脚本，留着的话每次都会把图标盖回去。
 
 console.log(`已生成 ${cats.length + dogs.length} 个示例表情到 ${IMG}`);
 console.log(`清单：${path.join(OUT, 'pack.json')}、${path.join(OUT, 'index.json')}`);
-console.log(`图标：${path.join(ROOT, 'build', 'icon.png')}`);

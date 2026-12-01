@@ -23,6 +23,7 @@
     "android:open": "cap open android",
     "dist:android": "node scripts/build-android.mjs",
     "samples": "node scripts/make-samples.mjs",
+    "icons": "node scripts/make-icons.mjs",
     "serve:samples": "node scripts/serve-samples.mjs",
     "e2e:electron": "node scripts/e2e-electron.mjs",
     "e2e:pack": "node scripts/e2e-default-pack.mjs",

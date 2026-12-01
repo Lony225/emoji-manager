@@ -7,6 +7,7 @@ import { platform } from '../platform';
 import { copyStickerWithFeedback, setAfterCopyHook } from '../ui/actions';
 import { useFileUrl, useTheme } from '../ui/hooks';
 import { Icon } from '../ui/icons';
+import appMark from '../assets/app-mark.png';
 import { ContextMenu } from '../components/ContextMenu';
 import { Toasts } from '../components/Toasts';
 
@@ -258,7 +259,7 @@ export function FloatApp() {
     <div className="float">
       <div className="float-bar">
         <span className="brand-mark">
-          <Icon name="smile" size={15} strokeWidth={2.2} />
+          <img src={appMark} alt="" draggable={false} />
         </span>
         <span className="float-title">表情</span>
         <span className="spacer" />
