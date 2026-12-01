@@ -1,5 +1,5 @@
 import type { OsKind, Platform, UsageMap } from './types';
-import { extFromName, mimeFromExt } from '../core/images';
+import { extFromName, mimeFromExt, sha256Hex } from '../core/images';
 
 const DB_NAME = 'emoji-manager';
 const STORE = 'files';
@@ -111,6 +111,7 @@ export function createWebPlatform(): Platform {
       memeTemplates: false,
       lanSync: false,
       installUpdates: false,
+      sitePublish: false,
     },
     async init() {
       db = await openDb();
@@ -176,7 +177,8 @@ export function createWebPlatform(): Platform {
         if (bytes.length > 100 * 1024 * 1024) throw new Error('文件超过 100 MB');
         await put(rel, bytes);
         makeUrl(rel, bytes);
-        return { size: bytes.length, contentType: res.headers.get('content-type') };
+        const sha256 = await sha256Hex(bytes);
+        return { size: bytes.length, contentType: res.headers.get('content-type'), ...(/^[0-9a-f]{64}$/.test(sha256) ? { sha256 } : {}) };
       } catch (e) {
         throw networkHint(e);
       } finally {
@@ -197,6 +199,12 @@ export function createWebPlatform(): Platform {
       } finally {
         clearTimeout(timer);
       }
+    },
+    async siteRequest() {
+      throw new Error('浏览器版不支持管理员上传，请用桌面版');
+    },
+    async siteUpload() {
+      throw new Error('浏览器版不支持管理员上传，请用桌面版');
     },
     async triggerPaste() {
       return false;

@@ -19,7 +19,9 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
       memeTemplates: true,
       lanSync: true,
       installUpdates: bridge.installUpdates,
+      sitePublish: true,
     },
+    defaultPackSource: bridge.defaultPackSource,
     async init() {},
     readText: (rel) => bridge.readText(rel),
     writeText: (rel, text) => bridge.writeText(rel, text),
@@ -33,6 +35,8 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
     fetchText: (url, timeoutMs = 30000) => bridge.fetchText(url, timeoutMs),
     download: (url, rel, timeoutMs = 60000) => bridge.download(url, rel, timeoutMs),
     fetchBytes: (url, timeoutMs = 20000) => bridge.fetchBytes(url, timeoutMs),
+    siteRequest: (req) => bridge.siteRequest(req),
+    siteUpload: (req) => bridge.siteUpload(req),
     copyImagePng: (png) => bridge.copyImagePng(png),
     async triggerPaste() {
       await bridge.paste();

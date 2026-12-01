@@ -25,7 +25,7 @@ export function issueSession(secret) {
   const exp = Date.now() + SESSION_TTL_MS;
   const nonce = crypto.randomBytes(8).toString('base64url');
   const payload = `${exp}.${nonce}`;
-  return { value: `${payload}.${sign(secret, payload)}`, maxAgeSec: Math.floor(SESSION_TTL_MS / 1000) };
+  return { value: `${payload}.${sign(secret, payload)}`, maxAgeSec: Math.floor(SESSION_TTL_MS / 1000), expiresAt: exp };
 }
 
 export function verifySession(secret, value) {

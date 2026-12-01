@@ -68,6 +68,8 @@ describe('migrate', () => {
       tapAction: 'share',
       lanSync: false,
       lanAutoSync: true,
+      defaultPack: true,
+      defaultPackAutoUpdate: false,
     });
     expect(lib.deleted).toEqual([]);
   });

@@ -26,9 +26,20 @@ export async function buildApp({ dataDir, initialPassword, logger = true, trustP
   await store.init(initialPassword);
   const guard = new LoginGuard();
 
+  /**
+   * 管理员身份：网页后台用登录后种下的 cookie；表情包管理器（应用）没有 cookie 罐，
+   * 登录时把会话值拿回去，之后放在 Authorization: Bearer 里。两种是同一个会话值、同一套校验。
+   */
+  const bearer = (req) => {
+    const h = req.headers.authorization;
+    return typeof h === 'string' && /^Bearer\s+\S/i.test(h) ? h.replace(/^Bearer\s+/i, '').trim() : undefined;
+  };
+  const isAdmin = (req) => verifySession(store.config.secret, req.cookies?.[COOKIE]) || verifySession(store.config.secret, bearer(req));
+
   const app = Fastify({ logger, trustProxy, bodyLimit: 1024 * 1024 });
   await app.register(fastifyCookie);
-  await app.register(fastifyRateLimit, { max: 300, timeWindow: '1 minute' });
+  // 已登录的管理员不限速：应用“上传同步”时一张图一个请求，几百张很快就会超过每分钟 300 次
+  await app.register(fastifyRateLimit, { max: 300, timeWindow: '1 minute', allowList: (req) => isAdmin(req) });
   await app.register(fastifyMultipart, { limits: { fileSize: MAX_FILE, files: 300 } });
 
   // 静态页面与资源
@@ -69,7 +80,6 @@ export async function buildApp({ dataDir, initialPassword, logger = true, trustP
     reply.code(code).send({ error: message });
   });
 
-  const isAdmin = (req) => verifySession(store.config.secret, req.cookies[COOKIE]);
   const requireAdmin = async (req) => {
     if (!isAdmin(req)) throw Object.assign(new Error('请先登录'), { statusCode: 401 });
   };
@@ -88,6 +98,8 @@ export async function buildApp({ dataDir, initialPassword, logger = true, trustP
       tags: s.tags,
       ext: s.ext,
       size: s.size,
+      // 图片内容的 sha256：应用“上传同步”时靠它判断哪些图服务器上已经有了
+      hash: s.hash || undefined,
       animated: s.animated === true,
       url: `/images/${p.id}/${s.file}`,
       thumb: `/thumbs/${p.id}/${thumbFile(s.file)}`,
@@ -191,6 +203,8 @@ export async function buildApp({ dataDir, initialPassword, logger = true, trustP
     }
     guard.reset(req.ip);
     const s = issueSession(store.config.secret);
+    // 应用登录（请求里带 token: true）：不种 cookie，把会话值交给它自己保管；网页后台照旧只用 httpOnly 的 cookie，页面脚本拿不到
+    if (req.body?.token === true) return { ok: true, token: s.value, expiresAt: s.expiresAt };
     reply.setCookie(COOKIE, s.value, { path: '/', httpOnly: true, sameSite: 'strict', secure: 'auto', maxAge: s.maxAgeSec });
     return { ok: true };
   });
@@ -205,14 +219,21 @@ export async function buildApp({ dataDir, initialPassword, logger = true, trustP
     admin.addHook('preHandler', requireAdmin);
 
     admin.patch('/api/site', async (req) => store.updateSite(req.body ?? {}));
-    admin.post('/api/password', async (req) => {
+    admin.post('/api/password', async (req, reply) => {
       const { current, next } = req.body ?? {};
       if (!verifyPassword(String(current ?? ''), store.config.passwordSalt, store.config.passwordHash)) {
         throw Object.assign(new Error('当前口令不正确'), { statusCode: 400 });
       }
       if (typeof next !== 'string' || next.length < 6) throw Object.assign(new Error('新口令至少 6 位'), { statusCode: 400 });
+      const viaCookie = verifySession(store.config.secret, req.cookies?.[COOKIE]);
       await store.setPassword(next);
-      return { ok: true };
+      // 改口令会让以前所有的登录作废；正在改口令的这一位给他续上，不用马上重新登录
+      const s = issueSession(store.config.secret);
+      if (viaCookie) {
+        reply.setCookie(COOKIE, s.value, { path: '/', httpOnly: true, sameSite: 'strict', secure: 'auto', maxAge: s.maxAgeSec });
+        return { ok: true };
+      }
+      return { ok: true, token: s.value, expiresAt: s.expiresAt };
     });
 
     admin.post('/api/packs', async (req) => publicPack(await store.createPack(req.body ?? {})));
@@ -230,14 +251,22 @@ export async function buildApp({ dataDir, initialPassword, logger = true, trustP
       const pack = store.getPack(req.params.id);
       if (!pack) throw Object.assign(new Error('表情包不存在'), { statusCode: 404 });
       const files = [];
+      // 应用上传时在文件前面带一个 meta 字段（JSON：{ name, tags }），只给紧跟着的那一个文件用；
+      // 网页后台不带，表情名取文件名
+      let meta = null;
       for await (const part of req.parts({ limits: { fileSize: MAX_FILE, files: 300 } })) {
-        if (part.type !== 'file') continue;
+        if (part.type !== 'file') {
+          if (part.fieldname === 'meta') meta = parseUploadMeta(part.value);
+          continue;
+        }
+        const extra = meta ?? {};
+        meta = null;
         const bytes = await part.toBuffer();
         if (part.file.truncated) {
           files.push({ name: part.filename, bytes: Buffer.alloc(MAX_FILE + 1) });
           continue;
         }
-        files.push({ name: part.filename, bytes });
+        files.push({ name: part.filename, bytes, ...extra });
       }
       if (files.length === 0) throw Object.assign(new Error('没有收到文件'), { statusCode: 400 });
       return store.addStickers(pack.id, files);
@@ -308,6 +337,21 @@ export async function buildApp({ dataDir, initialPassword, logger = true, trustP
 
   app.store = store;
   return app;
+}
+
+/** 上传时随文件带来的名字和标签；格式不对就当没带 */
+function parseUploadMeta(value) {
+  if (typeof value !== 'string' || value.length > 8192) return null;
+  try {
+    const raw = JSON.parse(value);
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+    const out = {};
+    if (typeof raw.name === 'string' && raw.name.trim()) out.displayName = raw.name;
+    if (Array.isArray(raw.tags)) out.tags = raw.tags;
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 export function publicDirExists() {

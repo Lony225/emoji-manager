@@ -112,6 +112,8 @@ export function mergeStates(local: SyncState, remote: SyncState, now: number): M
   }
   for (const group of byHash.values()) {
     if (group.length < 2) continue;
+    // 某一边自己就有两条内容相同的（比如默认表情包的两个分类里放了同一张图）：那是它有意留着的，不是“两边各自导入了同一张”，不合并
+    if (group.filter((s) => lSt.has(s.id)).length > 1 || group.filter((s) => rSt.has(s.id)).length > 1) continue;
     group.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
     const keep = group[0];
     const meta = group.reduce((m, s) => newer(m, s)!);

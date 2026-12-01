@@ -50,19 +50,24 @@ export function PromptDialog() {
   const closeDialog = useUiStore((s) => s.closeDialog);
   const [value, setValue] = useState(dialog.kind === 'prompt' ? dialog.value : '');
   const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   if (dialog.kind !== 'prompt') return null;
 
   const submit = async () => {
+    // 口令原样提交（只去掉粘贴时带进来的首尾空白）
     const v = value.trim();
     if (!v) {
-      setError('请输入内容');
+      setError(dialog.password ? '请输入口令' : '请输入内容');
       return;
     }
+    if (busy) return;
+    setBusy(true);
     try {
       await dialog.onSubmit(v);
       closeDialog();
     } catch (e) {
       setError(errorMessage(e));
+      setBusy(false);
     }
   };
 
@@ -75,7 +80,7 @@ export function PromptDialog() {
           <button className="btn" onClick={closeDialog}>
             取消
           </button>
-          <button className="btn primary" onClick={() => void submit()}>
+          <button className="btn primary" disabled={busy} onClick={() => void submit()}>
             {dialog.confirmText ?? '确定'}
           </button>
         </>
@@ -92,9 +97,11 @@ export function PromptDialog() {
         <input
           id="prompt-input"
           className="input"
+          type={dialog.password ? 'password' : 'text'}
+          autoComplete={dialog.password ? 'off' : undefined}
           value={value}
           placeholder={dialog.placeholder}
-          maxLength={50}
+          maxLength={dialog.maxLength ?? 50}
           onChange={(e) => {
             setValue(e.target.value);
             setError('');

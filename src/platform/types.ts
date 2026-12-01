@@ -45,6 +45,8 @@ export interface FetchTextResult {
 export interface DownloadResult {
   size: number;
   contentType: string | null;
+  /** 下载下来的内容的 SHA-256（小写十六进制）；平台算得出来就给，同步时拿它和清单里的哈希核对 */
+  sha256?: string;
 }
 
 export interface FetchBytesResult {
@@ -193,6 +195,41 @@ export interface PlatformCapabilities {
   lanSync: boolean;
   /** 内置更新：在应用里下载新版本安装包并自动安装（Windows 安装版） */
   installUpdates: boolean;
+  /** 管理员把本机的表情“上传同步”到表情包网站（桌面端；需要能带令牌发请求、上传资料目录里的文件） */
+  sitePublish: boolean;
+}
+
+// ---------------------------------------------------------------- 表情包网站的管理接口（上传同步）
+
+export interface SiteRequest {
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE';
+  /** 完整地址 */
+  url: string;
+  /** 管理员令牌，放在 Authorization: Bearer 里；登录请求不带 */
+  token?: string;
+  /** 以 JSON 发送 */
+  body?: unknown;
+  timeoutMs?: number;
+}
+
+export interface SiteUpload {
+  url: string;
+  token: string;
+  /** 资料目录里的文件（stickers/…） */
+  rel: string;
+  /** 告诉服务器的文件名，只用 ASCII（真正的表情名放在 meta 里） */
+  filename: string;
+  /** 随文件一起发的 meta 字段（会序列化成 JSON），排在文件前面 */
+  meta?: unknown;
+  timeoutMs?: number;
+}
+
+export interface SiteResult {
+  status: number;
+  /** 响应体：是 JSON 就解析好，否则为 null */
+  body: unknown;
+  /** Retry-After 头（秒），被限速时有 */
+  retryAfter?: number;
 }
 
 // ---------------------------------------------------------------- 内置更新
@@ -236,6 +273,11 @@ export interface Platform {
   readonly arch: string;
   readonly windowRole: WindowRole;
   readonly capabilities: PlatformCapabilities;
+  /**
+   * 覆盖内置的默认表情包源地址（桌面端由环境变量 EMOJI_DEFAULT_SOURCE 给出，测试 / 自建服务器用）；
+   * 'none' 表示关掉这个功能。一般没有
+   */
+  readonly defaultPackSource?: string;
 
   init(): Promise<void>;
 
@@ -258,6 +300,10 @@ export interface Platform {
   download(url: string, rel: string, timeoutMs?: number): Promise<DownloadResult>;
   /** 把一个 http(s) 地址的内容读进内存（导入从网页复制 / 拖来的图片） */
   fetchBytes(url: string, timeoutMs?: number): Promise<FetchBytesResult>;
+  /** 向表情包网站发一个 JSON 请求（管理员登录、整理表情包）；不带 cookie。先看 capabilities.sitePublish */
+  siteRequest(req: SiteRequest): Promise<SiteResult>;
+  /** 把资料目录里的一个文件以 multipart 传给表情包网站 */
+  siteUpload(req: SiteUpload): Promise<SiteResult>;
 
   // —— 动作 ——
   copyImagePng(png: Uint8Array): Promise<void>;

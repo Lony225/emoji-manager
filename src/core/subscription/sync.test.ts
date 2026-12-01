@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { applyOps } from '../ops';
 import type { Category, Sticker, Subscription, Tombstone } from '../types';
-import { syncSubscription, type SyncDeps } from './sync';
+import { previewSubscription, syncSubscription, type SyncDeps } from './sync';
 
 /** 内存里的假平台：routes 表示远端文件，files 表示本地数据目录 */
 function fakePlatform(routes: Record<string, string | Uint8Array>) {
   const files = new Map<string, Uint8Array>();
   const requests: string[] = [];
+  /** 某个地址“实际下到的内容”的 sha256（模拟平台边下边算的哈希）；没写的不返回 */
+  const hashes: Record<string, string> = {};
   const platform: SyncDeps['platform'] = {
     async fetchText(url) {
       requests.push(url);
@@ -21,7 +23,7 @@ function fakePlatform(routes: Record<string, string | Uint8Array>) {
       const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
       files.set(rel, bytes);
       const ct = url.endsWith('.gif') ? 'image/gif' : url.endsWith('.png') ? 'image/png' : url.endsWith('.txt') ? 'text/plain' : 'image/webp';
-      return { size: bytes.length, contentType: ct };
+      return { size: bytes.length, contentType: ct, ...(hashes[url] ? { sha256: hashes[url] } : {}) };
     },
     async remove(rel) {
       files.delete(rel);
@@ -33,7 +35,7 @@ function fakePlatform(routes: Record<string, string | Uint8Array>) {
       files.delete(from);
     },
   };
-  return { platform, files, requests, routes };
+  return { platform, files, requests, routes, hashes };
 }
 
 interface World {
@@ -68,6 +70,7 @@ function harness(routes: Record<string, string | Uint8Array>, world?: Partial<Wo
       return state;
     },
     run: (sub?: Subscription) => syncSubscription(sub ?? state.subscriptions[0], state, deps),
+    preview: (sub?: Subscription) => previewSubscription(sub ?? state.subscriptions[0], state, deps),
   };
 }
 
@@ -312,5 +315,355 @@ describe('syncSubscription', () => {
     await h.run();
     expect(h.state.categories).toHaveLength(1);
     expect(h.state.categories[0]).toMatchObject({ id: 'local', subscriptionId: 'sub1' });
+  });
+});
+
+// ---------------------------------------------------------------- 清单带内容哈希 / 默认表情包
+
+const H1 = 'a'.repeat(64);
+const H2 = 'b'.repeat(64);
+const H3 = 'c'.repeat(64);
+
+function localSticker(id: string, hash: string, extra: Partial<Sticker> = {}): Sticker {
+  return {
+    id,
+    name: id,
+    file: `stickers/${id}.png`,
+    ext: 'png',
+    size: PNG.length,
+    categoryId: null,
+    tags: [],
+    favorite: false,
+    createdAt: 1,
+    updatedAt: 1,
+    hash,
+    source: { type: 'local' },
+    ...extra,
+  };
+}
+
+const subSticker = (h: ReturnType<typeof harness>, remoteId: string) =>
+  h.state.stickers.find((s) => s.source.type === 'subscription' && s.source.remoteId === remoteId)!;
+
+describe('清单带内容哈希', () => {
+  const withHash = JSON.stringify({
+    name: '鸭',
+    tags: ['鸭'],
+    stickers: [
+      { id: 'a', url: 'a.png', name: '远端名', hash: H1, size: PNG.length },
+      { id: 'b', url: 'b.png', name: '乙', hash: H2.toUpperCase(), size: PNG.length },
+    ],
+  });
+
+  it('本机已有的同一张图直接认领：不下载，名字和所在分类保留', async () => {
+    const h = harness(
+      { [MANIFEST]: withHash, 'https://h.test/p/b.png': PNG },
+      {
+        categories: [{ id: 'mine', name: '我的', createdAt: 0, order: 0 }],
+        stickers: [localSticker('L1', H1, { name: '我起的名', tags: ['鸭', '自己的'], categoryId: 'mine' })],
+      },
+    );
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 1, claimed: 1, failed: 0, removed: 0 });
+    expect(h.requests).not.toContain('https://h.test/p/a.png');
+    const a = h.state.stickers.find((s) => s.id === 'L1')!;
+    expect(a.source).toMatchObject({ type: 'subscription', subscriptionId: 'sub1', packKey: 'root', remoteId: 'a', remoteName: '远端名', url: 'https://h.test/p/a.png' });
+    expect(a).toMatchObject({ name: '我起的名', categoryId: 'mine', file: 'stickers/L1.png', hash: H1 });
+    expect(a.tags).toEqual(['自己的', '鸭']); // 自己的在前、远端的在后
+    // 下载的把内容哈希记在来源里（清单里大写的统一成小写）；普通订阅下载的表情本身不带去重用的哈希，和以前一样
+    expect(subSticker(h, 'b').source).toMatchObject({ hash: H2 });
+    expect(subSticker(h, 'b').hash).toBeUndefined();
+    expect(a.source).toMatchObject({ hash: H1 });
+    expect(h.state.stickers).toHaveLength(2);
+    expect(h.state.subscriptions[0].stickerCount).toBe(2);
+
+    // 再同步：已经稳定，只拉清单
+    const n = h.requests.length;
+    const r2 = await h.run();
+    expect(r2).toMatchObject({ added: 0, updated: 0, claimed: 0, removed: 0 });
+    expect(h.requests.length).toBe(n + 1);
+  });
+
+  it('认领时还没归类的本地表情放进包的分类；用户删过的不因为本机有同图而回来', async () => {
+    const h = harness({ [MANIFEST]: withHash, 'https://h.test/p/b.png': PNG }, { stickers: [localSticker('L1', H1)] });
+    await h.run();
+    const cat = h.state.categories.find((c) => c.packKey === 'root')!;
+    expect(h.state.stickers.find((s) => s.id === 'L1')!.categoryId).toBe(cat.id);
+
+    const h2 = harness(
+      { [MANIFEST]: withHash, 'https://h.test/p/b.png': PNG },
+      { stickers: [localSticker('L1', H1)], subscriptions: [makeSub(MANIFEST, { hiddenKeys: ['root\u0000a'] })] },
+    );
+    const r = await h2.run();
+    expect(r.claimed).toBe(0);
+    expect(h2.state.stickers.find((s) => s.id === 'L1')!.source.type).toBe('local');
+  });
+
+  it('远端把表情挪到另一个包（换了 id）：本机接着用同一张图，不删也不重新下载', async () => {
+    const v1m = JSON.stringify({
+      name: '合集',
+      packs: [
+        { key: 'A', name: '甲', stickers: [{ id: 'x', url: 'x.png', name: '艾克斯', hash: H1 }, { id: 'y', url: 'y.png', hash: H2 }] },
+        { key: 'B', name: '乙', stickers: [{ id: 'z', url: 'z.png', hash: H3 }] },
+      ],
+    });
+    const h = harness({ [MANIFEST]: v1m, 'https://h.test/p/x.png': PNG, 'https://h.test/p/y.png': PNG, 'https://h.test/p/z.png': PNG });
+    await h.run();
+    const x = subSticker(h, 'x');
+    const y = subSticker(h, 'y');
+    const catA = h.state.categories.find((c) => c.packKey === 'A')!;
+    const catB = h.state.categories.find((c) => c.packKey === 'B')!;
+    // y 被用户挪到了未分类
+    h.deps.apply([{ op: 'patchSticker', id: y.id, patch: { categoryId: null } }]);
+
+    h.routes[MANIFEST] = JSON.stringify({
+      name: '合集',
+      packs: [
+        { key: 'A', name: '甲', stickers: [] },
+        { key: 'B', name: '乙', stickers: [{ id: 'z', url: 'z.png', hash: H3 }, { id: 'x2', url: 'b/x.png', name: '艾克斯', hash: H1 }, { id: 'y2', url: 'b/y.png', hash: H2 }] },
+      ],
+    });
+    const before = h.requests.length;
+    const p = await h.preview();
+    expect(p).toMatchObject({ added: 0, replaced: 0, removed: 0, quiet: 2 });
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, removed: 0, claimed: 2, failed: 0 });
+    expect(h.requests.slice(before)).toEqual([MANIFEST, MANIFEST]); // 预览、同步各拉一次清单，没下任何图
+    const x2 = h.state.stickers.find((s) => s.id === x.id)!;
+    expect(x2.source).toMatchObject({ packKey: 'B', remoteId: 'x2', url: 'https://h.test/p/b/x.png' });
+    expect(x2.categoryId).toBe(catB.id); // 还在原来那个包的分类里 → 跟到新包
+    expect(x2.file).toBe(x.file);
+    expect(h.state.stickers.find((s) => s.id === y.id)!.categoryId).toBeNull(); // 用户挪过的不动
+    expect(h.state.categories.some((c) => c.id === catA.id)).toBe(true); // 甲这个包还在远端（只是空了），分类留着
+    expect(h.state.stickers).toHaveLength(3);
+  });
+
+  it('源换了地址但图片内容没变：只记下新地址，不重新下载', async () => {
+    const h = harness({ [MANIFEST]: withHash, 'https://h.test/p/a.png': PNG, 'https://h.test/p/b.png': PNG });
+    await h.run();
+    const a = subSticker(h, 'a');
+    h.routes[MANIFEST] = withHash.replace('"a.png"', '"https://other.test:8443/img/a.png"');
+    const before = h.requests.length;
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, updated: 1, removed: 0 });
+    expect(h.requests.slice(before)).toEqual([MANIFEST]);
+    const a2 = h.state.stickers.find((s) => s.id === a.id)!;
+    expect(a2.file).toBe(a.file);
+    expect(a2.source).toMatchObject({ url: 'https://other.test:8443/img/a.png' });
+    expect((await h.run()).updated).toBe(0);
+  });
+
+  it('清单给了哈希和大小：下载下来大小对不上算失败，不留半截文件', async () => {
+    const h = harness({ [MANIFEST]: withHash.replace(`"size":${PNG.length}`, '"size":999'), 'https://h.test/p/a.png': PNG, 'https://h.test/p/b.png': PNG });
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 1, failed: 1 });
+    expect(r.errors[0]).toMatch(/远端名.*没有下载完整/);
+    expect(h.files.size).toBe(1);
+  });
+
+  it('下载完按内容哈希核对：和清单对不上的不收；清单没给哈希时记下实际算出来的', async () => {
+    const h = harness({ [MANIFEST]: withHash, 'https://h.test/p/a.png': PNG, 'https://h.test/p/b.png': PNG });
+    h.hashes['https://h.test/p/a.png'] = H1; // 和清单一致
+    h.hashes['https://h.test/p/b.png'] = H3; // 清单说是 H2：下到的不是那张图
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 1, failed: 1 });
+    expect(r.errors[0]).toMatch(/乙.*对不上/);
+    expect(h.files.size).toBe(1);
+    expect(subSticker(h, 'a').source).toMatchObject({ hash: H1 });
+    expect(subSticker(h, 'b')).toBeUndefined();
+
+    const plain = harness({ [MANIFEST]: v1, 'https://h.test/p/a.png': PNG, 'https://h.test/p/b.gif': PNG });
+    plain.hashes['https://h.test/p/a.png'] = H3;
+    await plain.run();
+    expect(subSticker(plain, 'a').source).toMatchObject({ hash: H3 });
+    expect((subSticker(plain, 'b').source as { hash?: string }).hash).toBeUndefined();
+    expect(plain.state.stickers.every((s) => s.hash === undefined)).toBe(true);
+  });
+});
+
+describe('内置的默认表情包（builtin + flat）', () => {
+  const site = (packs: unknown[]) => JSON.stringify({ name: '表情包', version: '2026-12-01', packs });
+  const siteV1 = site([
+    { key: 'pA', name: 'A', group: '皮皮 / 鸭牌', tags: [], stickers: [{ id: 's1', url: '/images/pA/1.png', name: '一', hash: H1, size: PNG.length }] },
+    { key: 'pB', name: 'B', group: '皮皮 / 鸭牌', tags: [], stickers: [{ id: 's2', url: '/images/pB/2.png', name: '二', hash: H2, size: PNG.length }] },
+  ]);
+  const builtin = () => makeSub(MANIFEST, { builtin: true, flat: true, autoSync: false });
+  const img = { 'https://h.test/images/pA/1.png': PNG, 'https://h.test/images/pB/2.png': PNG };
+  const named = (h: ReturnType<typeof harness>, name: string, parentName?: string) =>
+    h.state.categories.filter((c) => c.name === name && (h.state.categories.find((p) => p.id === c.parentId)?.name ?? undefined) === parentName);
+
+  it('全新的资料库：分类层级和服务器上一样，没有“订阅名”那一层', async () => {
+    const h = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    const p = await h.preview();
+    expect(p).toMatchObject({ added: 2, replaced: 0, removed: 0, bytes: PNG.length * 2, packs: 2, total: 2, empty: false });
+    expect(h.state.categories).toHaveLength(0); // 预览不改资料
+    expect(h.state.stickers).toHaveLength(0);
+    expect(h.requests).toEqual([MANIFEST]);
+
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 2, failed: 0, packs: 2 });
+    expect(h.state.categories.map((c) => c.name).sort()).toEqual(['A', 'B', '皮皮', '鸭牌']);
+    expect(named(h, '皮皮')).toHaveLength(1);
+    expect(named(h, '鸭牌', '皮皮')).toHaveLength(1);
+    expect(named(h, 'A', '鸭牌')).toHaveLength(1);
+    expect(named(h, 'B', '鸭牌')).toHaveLength(1);
+    expect(subSticker(h, 's1').categoryId).toBe(named(h, 'A', '鸭牌')[0].id);
+    expect(await h.preview()).toMatchObject({ added: 0, replaced: 0, removed: 0, quiet: 0 });
+  });
+
+  it('管理员本机：原有的分类按路径认领、图片按内容认领，结构不变、一张不下', async () => {
+    const cats: Category[] = [
+      { id: 'pp', name: '皮皮', createdAt: 0, order: 0 },
+      { id: 'yp', name: '鸭牌', createdAt: 0, order: 1, parentId: 'pp' },
+      { id: 'ca', name: 'A', createdAt: 0, order: 2, parentId: 'yp' },
+      { id: 'cb', name: 'B', createdAt: 0, order: 3, parentId: 'yp' },
+      { id: 'other', name: 'A', createdAt: 0, order: 4 }, // 别处的同名分类：不是同一条路径，不能被拉走
+    ];
+    const h = harness(
+      { [MANIFEST]: siteV1 },
+      { subscriptions: [builtin()], categories: cats, stickers: [localSticker('L1', H1, { categoryId: 'ca', name: '一' }), localSticker('L2', H2, { categoryId: 'cb', name: '二' })] },
+    );
+    const p = await h.preview();
+    expect(p).toMatchObject({ added: 0, replaced: 0, removed: 0 });
+    expect(p.quiet).toBeGreaterThan(0);
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, claimed: 2, failed: 0, removed: 0 });
+    expect(h.requests).toEqual([MANIFEST, MANIFEST]);
+    expect(h.state.categories).toHaveLength(5);
+    const by = (id: string) => h.state.categories.find((c) => c.id === id)!;
+    expect(by('pp')).toMatchObject({ packKey: 'group:皮皮', subscriptionId: 'sub1' });
+    expect(by('pp').parentId).toBeUndefined();
+    expect(by('yp')).toMatchObject({ packKey: 'group:皮皮 / 鸭牌', parentId: 'pp' });
+    expect(by('ca')).toMatchObject({ packKey: 'pA', parentId: 'yp' });
+    expect(by('cb')).toMatchObject({ packKey: 'pB', parentId: 'yp' });
+    expect(by('other').subscriptionId).toBeUndefined();
+    expect(h.state.stickers.map((s) => [s.id, s.categoryId, s.source.type])).toEqual([
+      ['L1', 'ca', 'subscription'],
+      ['L2', 'cb', 'subscription'],
+    ]);
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 0, quiet: 0 });
+  });
+
+  it('服务器上还没有内容（或清单空了）：不报错，也不把本机已有的删掉', async () => {
+    const h = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    await h.run();
+    h.routes[MANIFEST] = site([]);
+    expect(await h.preview()).toMatchObject({ empty: true, added: 0, removed: 0, quiet: 0 });
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, removed: 0, packs: 0 });
+    expect(h.state.stickers).toHaveLength(2);
+    expect(h.state.subscriptions[0].lastError).toBeUndefined();
+    // 包还在但都空了，同样不动
+    h.routes[MANIFEST] = site([{ key: 'pA', name: 'A', group: '皮皮 / 鸭牌', stickers: [] }]);
+    expect((await h.run()).removed).toBe(0);
+    expect(h.state.stickers).toHaveLength(2);
+    // 普通订阅遇到空清单仍然是错误
+    const plain = harness({ [MANIFEST]: site([]) });
+    await expect(plain.run()).rejects.toThrow(/没有找到任何表情/);
+  });
+
+  it('服务器上删了一个表情包：表情删掉，空出来的分类一并清掉；里面有用户自己东西的留着', async () => {
+    const h = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    await h.run();
+    const catA = h.state.categories.find((c) => c.packKey === 'pA')!;
+    const catB = h.state.categories.find((c) => c.packKey === 'pB')!;
+    h.routes[MANIFEST] = site([{ key: 'pA', name: 'A', group: '皮皮 / 鸭牌', stickers: [{ id: 's1', url: '/images/pA/1.png', name: '一', hash: H1, size: PNG.length }] }]);
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 1 });
+    const r = await h.run();
+    expect(r.removed).toBe(1);
+    expect(h.state.categories.some((c) => c.id === catB.id)).toBe(false);
+    expect(h.state.deleted.some((t) => t.kind === 'category' && t.id === catB.id)).toBe(true);
+    expect(h.state.categories.map((c) => c.name).sort()).toEqual(['A', '皮皮', '鸭牌']);
+
+    // A 里有一张用户自己放的本地表情：A 这个包没了之后分类留着，上面的两层也留着
+    h.deps.apply([{ op: 'addSticker', sticker: localSticker('mine', H3, { categoryId: catA.id }) }]);
+    h.routes[MANIFEST] = site([{ key: 'pC', name: 'C', stickers: [{ id: 's9', url: '/images/pC/9.png', hash: 'd'.repeat(64) }] }]);
+    h.routes['https://h.test/images/pC/9.png'] = PNG;
+    const r2 = await h.run();
+    expect(r2).toMatchObject({ added: 1, removed: 1 });
+    expect(h.state.categories.map((c) => c.name).sort()).toEqual(['A', 'C', '皮皮', '鸭牌']);
+    expect(h.state.stickers.map((s) => s.id).includes('mine')).toBe(true);
+  });
+
+  it('两台设备各自下载：分类、表情的编号和文件名都一样，之后做局域网同步天然对得上', async () => {
+    const one = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    const two = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()], categories: [{ id: 'mine', name: '我自己的', createdAt: 0, order: 7 }] });
+    await one.run();
+    await two.run();
+    const shape = (h: ReturnType<typeof harness>) => ({
+      cats: h.state.categories.filter((c) => c.subscriptionId).map((c) => [c.id, c.name, c.parentId ?? null]).sort(),
+      stickers: h.state.stickers.map((s) => [s.id, s.file, s.categoryId, s.hash]).sort(),
+    });
+    expect(shape(two)).toEqual(shape(one));
+    expect(one.state.stickers.every((s) => /^[0-9a-f]{32}$/.test(s.id) && s.file === `stickers/${s.id}.png`)).toBe(true);
+    expect(one.state.categories.every((c) => /^[0-9a-f]{32}$/.test(c.id))).toBe(true);
+    // 默认表情包下载的表情带着内容哈希，和本地导入的一样参加去重
+    expect(one.state.stickers.map((s) => s.hash).sort()).toEqual([H1, H2]);
+  });
+
+  it('另一台设备下载后经局域网同步过来的（本机是普通分类 + 本地表情，编号相同）：直接对上，哪怕分类被改了名、挪了地方', async () => {
+    const first = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    await first.run();
+    // 局域网同步不带订阅信息：到了这台设备上，分类是普通分类，表情是本地表情
+    const cats: Category[] = first.state.categories.map((c) => ({ id: c.id, name: c.name, createdAt: c.createdAt, order: c.order, ...(c.parentId ? { parentId: c.parentId } : {}) }));
+    const catB = cats.find((c) => c.name === 'B')!;
+    catB.name = '我改的名';
+    delete catB.parentId; // 还被挪到了一级
+    const stickers: Sticker[] = first.state.stickers.map((s) => ({ ...s, source: { type: 'local' } }));
+    const h = harness({ [MANIFEST]: siteV1 }, { subscriptions: [builtin()], categories: cats, stickers });
+    const p = await h.preview();
+    expect(p).toMatchObject({ added: 0, removed: 0, replaced: 0 });
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, claimed: 2, removed: 0, failed: 0 });
+    expect(h.requests).toEqual([MANIFEST, MANIFEST]);
+    expect(h.state.categories).toHaveLength(4);
+    expect(h.state.categories.every((c) => c.subscriptionId === 'sub1')).toBe(true);
+    const b = h.state.categories.find((c) => c.id === catB.id)!;
+    expect(b).toMatchObject({ name: '我改的名', packKey: 'pB', remoteName: 'B' }); // 名字是用户改的，保留
+    expect(h.state.categories.find((c) => c.id === b.parentId)?.name).toBe('鸭牌'); // 层级跟服务器走，归位
+    expect(h.state.stickers.map((s) => s.id).sort()).toEqual(first.state.stickers.map((s) => s.id).sort());
+    expect(h.state.stickers.every((s) => s.source.type === 'subscription')).toBe(true);
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 0, quiet: 0 });
+  });
+
+  it('用户把某个表情包的分类删掉后不会又冒出一个空分类；这个包有了新表情才重新建', async () => {
+    const h = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    await h.run();
+    const catA = h.state.categories.find((c) => c.packKey === 'pA')!;
+    const catB = h.state.categories.find((c) => c.packKey === 'pB')!;
+    // B：连表情一起删（应用里删除订阅表情会记进 hiddenKeys）
+    h.deps.apply([
+      { op: 'removeStickers', ids: [subSticker(h, 's2').id], at: 5 },
+      { op: 'removeCategories', ids: [catB.id], at: 5 },
+      { op: 'patchSubscription', id: 'sub1', patch: { hiddenKeys: ['pB\u0000s2'] } },
+    ]);
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 0, quiet: 0 });
+    await h.run();
+    expect(h.state.categories.map((c) => c.name).sort()).toEqual(['A', '皮皮', '鸭牌']);
+
+    // A：分类删掉，表情留在未分类。上面两层这下没人用了，空着的一并清掉
+    const s1 = subSticker(h, 's1');
+    h.deps.apply([
+      { op: 'patchSticker', id: s1.id, patch: { categoryId: null } },
+      { op: 'removeCategories', ids: [catA.id], at: 6 },
+    ]);
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 0, removed: 0 });
+    expect(h.state.categories).toHaveLength(0);
+    expect(h.state.stickers.map((s) => [s.id, s.categoryId])).toEqual([[s1.id, null]]);
+    expect(await h.preview()).toMatchObject({ added: 0, removed: 0, quiet: 0 });
+
+    // 服务器往 B 里加了一张新的：B（和它上面的两层）重新出现，里面只有新来的这张
+    h.routes[MANIFEST] = site([
+      { key: 'pA', name: 'A', group: '皮皮 / 鸭牌', stickers: [{ id: 's1', url: '/images/pA/1.png', name: '一', hash: H1, size: PNG.length }] },
+      { key: 'pB', name: 'B', group: '皮皮 / 鸭牌', stickers: [{ id: 's2', url: '/images/pB/2.png', name: '二', hash: H2, size: PNG.length }, { id: 's3', url: '/images/pB/3.png', name: '三', hash: H3, size: PNG.length }] },
+    ]);
+    h.routes['https://h.test/images/pB/3.png'] = PNG;
+    expect(await h.preview()).toMatchObject({ added: 1, removed: 0 });
+    await h.run();
+    expect(named(h, 'B', '鸭牌')).toHaveLength(1);
+    expect(named(h, 'A', '鸭牌')).toHaveLength(0);
+    expect(h.state.stickers.filter((s) => s.categoryId === named(h, 'B', '鸭牌')[0].id).map((s) => s.name)).toEqual(['三']);
+    expect(h.state.stickers).toHaveLength(2);
   });
 });

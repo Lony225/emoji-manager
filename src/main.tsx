@@ -16,6 +16,8 @@ import * as lanActions from './ui/lan';
 import { useLanStore } from './ui/lanStore';
 import { useUpdateStore } from './ui/updateStore';
 import { runUpdateCheck } from './ui/update';
+import * as defaultPackActions from './ui/defaultPack';
+import { useDefaultPackStore } from './ui/defaultPackStore';
 
 declare global {
   interface Window {
@@ -27,6 +29,8 @@ declare global {
     __lanStore: typeof useLanStore;
     __lanActions: typeof lanActions;
     __updateStore: typeof useUpdateStore;
+    __defaultPackStore: typeof useDefaultPackStore;
+    __defaultPackActions: typeof defaultPackActions;
   }
 }
 window.__emojiStore = useLibraryStore;
@@ -36,6 +40,8 @@ window.__runUpdateCheck = runUpdateCheck;
 window.__lanStore = useLanStore;
 window.__lanActions = lanActions;
 window.__updateStore = useUpdateStore;
+window.__defaultPackStore = useDefaultPackStore;
+window.__defaultPackActions = defaultPackActions;
 
 // 同一份页面既是主窗口也是浮窗：由主进程启动时告诉我们是哪一个
 const Root = platform.windowRole === 'float' ? FloatApp : App;

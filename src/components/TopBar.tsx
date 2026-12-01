@@ -5,6 +5,8 @@ import { importImages, openMemeTemplates, pasteFromClipboard, pickAndImportFolde
 import { useNarrow } from '../ui/hooks';
 import { platform } from '../platform';
 import { SUBSCRIPTIONS_ENABLED } from '../core/features';
+import { DEFAULT_PACK_ID } from '../core/defaultPack';
+import { hasUpdate, useDefaultPackStore } from '../ui/defaultPackStore';
 import { Icon, Spinner } from '../ui/icons';
 
 export function TopBar() {
@@ -20,6 +22,14 @@ export function TopBar() {
   const narrow = useNarrow();
   const inputRef = useRef<HTMLInputElement>(null);
   const syncing = Object.values(syncStatus).some((s) => s.running);
+  // 默认表情包：有更新（或正在下载）时顶栏多一个按钮，一直留到更新完
+  const packSource = useDefaultPackStore((s) => s.source);
+  const packPreview = useDefaultPackStore((s) => s.preview);
+  const packUpdating = useDefaultPackStore((s) => s.updating);
+  const packEnabled = useLibraryStore((s) => s.settings.defaultPack);
+  const packProgress = syncStatus[DEFAULT_PACK_ID]?.progress;
+  const packBusy = packUpdating || !!syncStatus[DEFAULT_PACK_ID]?.running;
+  const showPack = !!packSource && packEnabled && (packBusy || hasUpdate(packPreview));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -108,6 +118,18 @@ export function TopBar() {
         )}
       </div>
       <span className="spacer" />
+      {showPack && (
+        <button
+          className="btn pack-update"
+          onClick={() => openDialog({ kind: 'defaultPack' })}
+          title={packBusy ? '正在下载默认表情包的更新' : '默认表情包有更新，点开看看'}
+          aria-label="默认表情包更新"
+        >
+          {packBusy ? <Spinner /> : <Icon name="download" />}
+          {!narrow && (packBusy ? (packProgress?.phase === 'download' && packProgress.total > 0 ? `${packProgress.done} / ${packProgress.total}` : '更新中') : '表情包更新')}
+          {!packBusy && <span className="dot" />}
+        </button>
+      )}
       <button className="btn" onClick={onImport} title="导入图片 / 文件夹 / zip，粘贴剪贴板" aria-label="导入">
         <Icon name="image" /> {!narrow && '导入'}
       </button>

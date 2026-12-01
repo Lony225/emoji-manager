@@ -26,7 +26,8 @@ import { pipeline } from 'node:stream/promises';
 import { registerMemeIpc, stopWorker as stopMemeWorker } from './memes';
 import { defaultDeviceName, LanService } from './lan';
 import { BuiltinUpdater, builtinUpdatesAvailable } from './updater';
-import type { LanConfig, LanTarget, UpdateDownloadRequest } from '../src/platform/types';
+import { createSiteClient, defaultSourceFromEnv } from './site';
+import type { LanConfig, LanTarget, SiteRequest, SiteUpload, UpdateDownloadRequest } from '../src/platform/types';
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
 const MAX_DOWNLOAD = 100 * 1024 * 1024;
@@ -648,14 +649,19 @@ function pageUrl(hash: string): string {
 }
 
 function webPreferences(role: 'main' | 'float'): Electron.WebPreferences {
+  const defaultSource = defaultSourceFromEnv();
   return {
     preload: PRELOAD,
     contextIsolation: true,
     nodeIntegration: false,
     sandbox: true,
     spellcheck: false,
-    // 告诉 preload 这是哪个窗口，以及这种运行方式能不能在应用里直接安装更新
-    additionalArguments: [`--emoji-window-role=${role}`, ...(builtinUpdatesAvailable() ? ['--emoji-updates=builtin'] : [])],
+    // 告诉 preload 这是哪个窗口、这种运行方式能不能在应用里直接安装更新，以及（测试 / 自建服务器时）默认表情包换成哪个源
+    additionalArguments: [
+      `--emoji-window-role=${role}`,
+      ...(builtinUpdatesAvailable() ? ['--emoji-updates=builtin'] : []),
+      ...(defaultSource ? [`--emoji-default-source=${defaultSource}`] : []),
+    ],
   };
 }
 
@@ -926,16 +932,21 @@ function registerIpc(): void {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       if (!res.body) throw new Error('服务器返回了空内容');
       let size = 0;
+      // 边写边算内容哈希：同步时和清单里的核对，也记到表情上（去重、认领同一张图都靠它）
+      const hash = crypto.createHash('sha256');
       const limiter = new Transform({
         transform(chunk: Buffer, _enc, cb) {
           size += chunk.length;
           if (size > MAX_DOWNLOAD) cb(new Error('文件超过 100 MB'));
-          else cb(null, chunk);
+          else {
+            hash.update(chunk);
+            cb(null, chunk);
+          }
         },
       });
       await pipeline(Readable.fromWeb(res.body as never), limiter, fs.createWriteStream(tmp));
       await fsp.rename(tmp, abs);
-      return { size, contentType: res.headers.get('content-type') };
+      return { size, contentType: res.headers.get('content-type'), sha256: hash.digest('hex') };
     } catch (e) {
       await fsp.rm(tmp, { force: true }).catch(() => undefined);
       throw netError(e);
@@ -965,6 +976,11 @@ function registerIpc(): void {
       clearTimeout(timer);
     }
   });
+
+  // 表情包网站的管理接口（管理员“上传同步”）：带令牌的 JSON 请求、上传资料目录里的图片
+  const siteClient = createSiteClient({ resolveFile: (rel) => safeJoin(rel), userAgent: USER_AGENT, netError });
+  ipcMain.handle('site:request', async (_e, req: SiteRequest) => siteClient.request(req));
+  ipcMain.handle('site:upload', async (_e, req: SiteUpload) => siteClient.upload(req));
 
   // 点“粘贴”按钮时由主进程执行粘贴命令：和按 Ctrl+V 一样，页面会收到带剪贴板里图片 / 文件的 paste 事件
   ipcMain.handle('clipboard:paste', async (e) => {

@@ -1,9 +1,45 @@
-// 端到端测试共用的小工具：断言计数、Chrome DevTools 协议客户端、找窗口、伪造一个“发布目录”
+// 端到端测试共用的小工具：断言计数、启动 / 关闭应用、Chrome DevTools 协议客户端、找窗口、伪造一个“发布目录”
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * 启动应用：开发目录里的 Electron（或 E2E_ELECTRON_BIN 指向的打包产物），带调试端口和独立的数据目录。
+ * 默认把“默认表情包”关掉（EMOJI_DEFAULT_SOURCE=none）：测试不去连真服务器，它的提示框也不会挡住别的用例；
+ * 要测它的场景在 extraEnv 里给一个本地网站的地址。
+ */
+export function launchApp(root, dataDir, extraEnv = {}, port = 9333) {
+  const require = createRequire(import.meta.url);
+  const electronPath = process.env.E2E_ELECTRON_BIN || require('electron');
+  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', ...extraEnv };
+  delete env.VITE_DEV_SERVER_URL;
+  delete env.ELECTRON_RUN_AS_NODE;
+  // 测试窗口常常被别的窗口整个挡住（在后台跑测试时）：Chromium 发现后会把页面当成不可见、停止出帧，
+  // 靠渲染帧干活的地方（ResizeObserver 量尺寸、动画）就卡住了。关掉遮挡检测和后台降速，结果才不看窗口摆在哪
+  const stable = ['--disable-features=CalculateNativeWinOcclusion', '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding'];
+  const child = spawn(electronPath, ['.', `--remote-debugging-port=${port}`, ...stable], { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  const logs = [];
+  child.stdout.on('data', (d) => logs.push(String(d)));
+  child.stderr.on('data', (d) => logs.push(String(d)));
+  const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
+  return { child, logs, exited };
+}
+
+/** 走托盘菜单“退出”的同一条路（app.quit），验证最小化到托盘开启时也能正常退出并落盘；返回退出码 */
+export async function closeApp(cdp, proc) {
+  await Promise.race([cdp.eval('window.emojiBridge.quit()').catch(() => undefined), sleep(3000)]);
+  cdp.close();
+  const code = await Promise.race([proc.exited, sleep(10000).then(() => 'timeout')]);
+  if (code === 'timeout') {
+    proc.child.kill();
+    throw new Error('应用 10 秒内没有退出');
+  }
+  return code;
+}
 
 /** 失败计数（check 会累加；测试脚本最后据此决定退出码） */
 export const results = { failures: 0 };
@@ -99,6 +135,23 @@ export class Cdp {
   close() {
     this.ws.close();
   }
+}
+
+/**
+ * 截一张图存到 file。窗口被最小化时页面不出帧，截图会一直等下去，所以带超时：
+ * 截不到就跳过并返回 false（截图只是给人看的，不影响断言）。
+ */
+export async function captureTo(cdp, file, timeoutMs = 8000) {
+  await sleep(400);
+  const shot = await Promise.race([cdp.send('Page.captureScreenshot', { format: 'png' }).catch(() => null), sleep(timeoutMs).then(() => null)]);
+  if (!shot?.data) {
+    console.log(`  （没截到图：窗口可能被最小化了）${file}`);
+    return false;
+  }
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, Buffer.from(shot.data, 'base64'));
+  console.log(`  截图：${file}`);
+  return true;
 }
 
 /** 找到主窗口（无 hash）或浮窗（#float）的页面 */

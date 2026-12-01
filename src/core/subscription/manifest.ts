@@ -14,6 +14,10 @@ export interface RemoteSticker {
   url: string;
   name: string;
   tags: string[];
+  /** 图片内容的 sha256（小写十六进制）；清单给了才有。本机已有同一张图时据此认领，不再下载 */
+  hash?: string;
+  /** 图片字节数；清单给了才有 */
+  size?: number;
 }
 
 export interface RemotePack {
@@ -121,7 +125,11 @@ function parseSticker(raw: unknown, baseUrl: string, index: number): RemoteStick
   const url = resolveUrl(rawUrl, baseUrl);
   const remoteId = optString(raw.id) ?? url;
   const name = (optString(raw.name) ?? optString(raw.title) ?? nameFromUrl(url)).slice(0, 80);
-  return { remoteId, url, name, tags: normalizeTags(raw.tags) };
+  const out: RemoteSticker = { remoteId, url, name, tags: normalizeTags(raw.tags) };
+  const hash = typeof raw.hash === 'string' ? raw.hash.trim().toLowerCase() : '';
+  if (/^[0-9a-f]{64}$/.test(hash)) out.hash = hash;
+  if (typeof raw.size === 'number' && Number.isSafeInteger(raw.size) && raw.size > 0) out.size = raw.size;
+  return out;
 }
 
 function parseStickers(raw: unknown, baseUrl: string, where: string): RemoteSticker[] {
@@ -163,17 +171,22 @@ export function parsePack(raw: unknown, baseUrl: string, key: string, fallbackNa
   };
 }
 
-export function parseManifestText(text: string, baseUrl: string): RemoteManifest {
+export interface ParseOptions {
+  /** 允许清单里一个包都没有（内置的默认表情包：服务器上可能还没放内容）；默认当作错误 */
+  allowEmpty?: boolean;
+}
+
+export function parseManifestText(text: string, baseUrl: string, opts: ParseOptions = {}): RemoteManifest {
   let json: unknown;
   try {
     json = JSON.parse(text.replace(/^﻿/, ''));
   } catch {
     throw new ManifestError('订阅内容不是有效的 JSON（请确认地址指向的是清单文件本身）');
   }
-  return parseManifest(json, baseUrl);
+  return parseManifest(json, baseUrl, opts);
 }
 
-export function parseManifest(json: unknown, baseUrl: string): RemoteManifest {
+export function parseManifest(json: unknown, baseUrl: string, opts: ParseOptions = {}): RemoteManifest {
   if (!isRecord(json)) throw new ManifestError('订阅内容不是有效的 JSON 对象');
 
   const fallbackName = (() => {
@@ -225,7 +238,7 @@ export function parseManifest(json: unknown, baseUrl: string): RemoteManifest {
     });
   }
 
-  if (packs.length === 0 && packRefs.length === 0) {
+  if (packs.length === 0 && packRefs.length === 0 && !opts.allowEmpty) {
     throw new ManifestError('订阅中没有找到任何表情（需要 stickers 或 packs 字段）');
   }
 

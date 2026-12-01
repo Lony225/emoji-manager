@@ -3,6 +3,7 @@ import { Capacitor, CapacitorHttp, SystemBars, SystemBarsStyle, registerPlugin, 
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import type { ClipboardFile, LanConfig, LanDevice, LanIncoming, LanJsonResponse, LanTarget, Platform, UsageMap } from './types';
+import { sha256Hex } from '../core/images';
 
 /** 随应用打包的原生插件：android/app/src/main/java/dev/lony/emojimanager/EmojiNativePlugin.java */
 interface NativeFile {
@@ -194,6 +195,7 @@ export function createCapacitorPlatform(): Platform {
       memeTemplates: false,
       lanSync: true,
       installUpdates: false,
+      sitePublish: false,
     },
     init,
 
@@ -253,9 +255,16 @@ export function createCapacitorPlatform(): Platform {
     async download(url, r, timeoutMs = 60000) {
       const { bytes, contentType } = await getBytes(url, timeoutMs);
       await writeBytes(r, bytes);
-      return { size: bytes.length, contentType };
+      const sha256 = await sha256Hex(bytes);
+      return { size: bytes.length, contentType, ...(/^[0-9a-f]{64}$/.test(sha256) ? { sha256 } : {}) };
     },
     fetchBytes: (url, timeoutMs = 20000) => getBytes(url, timeoutMs),
+    async siteRequest() {
+      throw new Error('手机上不支持管理员上传，请用桌面版');
+    },
+    async siteUpload() {
+      throw new Error('手机上不支持管理员上传，请用桌面版');
+    },
 
     copyImagePng: (png) => Native.copyImage({ data: toBase64(png), mime: 'image/png', name: 'sticker.png' }),
     async triggerPaste() {

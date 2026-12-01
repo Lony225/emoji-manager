@@ -12,6 +12,10 @@ import { HotkeyInput } from '../HotkeyInput';
 import { Icon } from '../../ui/icons';
 import { useLanStore } from '../../ui/lanStore';
 import { useUpdateStore } from '../../ui/updateStore';
+import { hasUpdate, useDefaultPackStore } from '../../ui/defaultPackStore';
+import { adminLogout, describeUpdate, openAdminLogin, sourceHost } from '../../ui/defaultPack';
+import { DEFAULT_PACK_ID } from '../../core/defaultPack';
+import { formatTime } from '../../ui/hooks';
 
 const THEMES: { key: Theme; label: string }[] = [
   { key: 'system', label: '跟随系统' },
@@ -34,7 +38,21 @@ export function SettingsDialog() {
   const lanPairs = useLanStore((s) => s.identity.pairs.length);
   const lanOnline = useLanStore((s) => s.devices.length);
   const pendingUpdate = useUpdateStore((s) => s.state);
+  const packSource = useDefaultPackStore((s) => s.source);
+  const packPreview = useDefaultPackStore((s) => s.preview);
+  const packChecking = useDefaultPackStore((s) => s.checking);
+  const packCheckedAt = useDefaultPackStore((s) => s.checkedAt);
+  const packError = useDefaultPackStore((s) => s.error);
+  const packAdmin = useDefaultPackStore((s) => s.admin);
+  const packCount = useLibraryStore((s) => s.subscriptions.find((x) => x.id === DEFAULT_PACK_ID)?.stickerCount ?? 0);
   const caps = platform.capabilities;
+  const adminOk = !!packAdmin && packAdmin.expiresAt > Date.now();
+
+  let packStatus = '还没有检查过。';
+  if (packChecking) packStatus = '正在检查…';
+  else if (hasUpdate(packPreview) && packPreview) packStatus = `有更新：${describeUpdate(packPreview)}。`;
+  else if (packPreview?.empty) packStatus = '服务器上还没有内容。';
+  else if (packPreview) packStatus = `已经是最新的${packCount > 0 ? `，本机 ${packCount} 张` : ''} · 上次检查：${formatTime(packCheckedAt)}`;
 
   useEffect(() => {
     void platform.getLibraryPath().then(setLibPath);
@@ -236,6 +254,71 @@ export function SettingsDialog() {
             </button>
           </div>
         </div>
+      )}
+
+      {packSource && (
+        <>
+          <div className="setting">
+            <div className="text">
+              默认表情包
+              <small>从 {sourceHost(packSource)} 同步一套现成的表情。有新内容时会提示，点了才下载。</small>
+              {settings.defaultPack && <small>{packStatus}</small>}
+              {settings.defaultPack && packError && <small className="error-text">连不上服务器：{packError}</small>}
+            </div>
+            <div className="row">
+              <input
+                type="checkbox"
+                checked={settings.defaultPack}
+                onChange={(e) => updateSettings({ defaultPack: e.target.checked })}
+                aria-label="默认表情包"
+              />
+              <button className="btn sm" disabled={!settings.defaultPack} onClick={() => openDialog({ kind: 'defaultPack' })}>
+                <Icon name="download" size={14} /> 查看…
+              </button>
+            </div>
+          </div>
+
+          {settings.defaultPack && (
+            <div className="setting">
+              <div className="text">
+                默认表情包有更新时自动下载
+                <small>不打开就只是提示，什么时候下载由你决定。</small>
+              </div>
+              <input
+                type="checkbox"
+                checked={settings.defaultPackAutoUpdate}
+                onChange={(e) => updateSettings({ defaultPackAutoUpdate: e.target.checked })}
+                aria-label="默认表情包有更新时自动下载"
+              />
+            </div>
+          )}
+
+          {caps.sitePublish && (
+            <div className="setting">
+              <div className="text">
+                默认表情包管理员
+                <small>用管理员口令登录后，可以把本机的分类上传到服务器，成为所有人的默认表情包。</small>
+                {adminOk && packAdmin && <small>已登录，{new Date(packAdmin.expiresAt).toLocaleDateString()} 前有效。</small>}
+              </div>
+              <div className="row">
+                {adminOk ? (
+                  <>
+                    <button className="btn sm" onClick={adminLogout}>
+                      退出登录
+                    </button>
+                    <button className="btn sm primary" onClick={() => openDialog({ kind: 'publishPack' })}>
+                      上传同步…
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn sm" onClick={openAdminLogin}>
+                    管理员登录…
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <div className="setting">

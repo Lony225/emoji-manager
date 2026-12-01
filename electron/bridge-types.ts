@@ -14,6 +14,9 @@ import type {
   MemeResult,
   MemeStatus,
   MemeTemplate,
+  SiteRequest,
+  SiteResult,
+  SiteUpload,
   UpdateDownloadRequest,
   UpdateState,
   UsageMap,
@@ -41,6 +44,8 @@ export interface EmojiBridge {
   windowRole: WindowRole;
   /** 这种运行方式（Windows 安装版）能在应用里下载安装新版本 */
   installUpdates: boolean;
+  /** 环境变量 EMOJI_DEFAULT_SOURCE 给的默认表情包源；没给就用应用内置的 */
+  defaultPackSource?: string;
   readText(rel: string): Promise<string | null>;
   writeText(rel: string, text: string): Promise<void>;
   readBytes(rel: string): Promise<Uint8Array | null>;
@@ -51,6 +56,9 @@ export interface EmojiBridge {
   fetchText(url: string, timeoutMs: number): Promise<FetchTextResult>;
   download(url: string, rel: string, timeoutMs: number): Promise<DownloadResult>;
   fetchBytes(url: string, timeoutMs: number): Promise<FetchBytesResult>;
+  /** 表情包网站的管理接口：带令牌的 JSON 请求、上传资料目录里的一张图片 */
+  siteRequest(req: SiteRequest): Promise<SiteResult>;
+  siteUpload(req: SiteUpload): Promise<SiteResult>;
   copyImagePng(png: Uint8Array): Promise<void>;
   /** 让主进程对本窗口执行“粘贴”命令：页面会收到带剪贴板内容（图片、文件、网页片段）的 paste 事件 */
   paste(): Promise<void>;

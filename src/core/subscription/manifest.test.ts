@@ -79,6 +79,33 @@ describe('parseManifest', () => {
     expect(() => parseManifest([], BASE)).toThrow(ManifestError);
   });
 
+  it('allowEmpty：一个包都没有的清单也接受（内置默认表情包的源可能还是空的）', () => {
+    const m = parseManifest({ name: '表情包', packs: [] }, BASE, { allowEmpty: true });
+    expect(m).toMatchObject({ name: '表情包', packs: [], packRefs: [] });
+    expect(() => parseManifest([], BASE, { allowEmpty: true })).toThrow(ManifestError);
+  });
+
+  it('内容哈希和大小：格式对的才收，哈希统一成小写', () => {
+    const h = 'AB'.repeat(32);
+    const m = parseManifest(
+      {
+        stickers: [
+          { url: 'a.png', hash: h, size: 1234 },
+          { url: 'b.png', hash: 'not-a-hash', size: -5 },
+          { url: 'c.png', hash: 123, size: '99' },
+          'd.png',
+        ],
+      },
+      BASE,
+    );
+    const [a, b, c, d] = m.packs[0].stickers;
+    expect(a).toMatchObject({ hash: h.toLowerCase(), size: 1234 });
+    for (const s of [b, c, d]) {
+      expect(s.hash).toBeUndefined();
+      expect(s.size).toBeUndefined();
+    }
+  });
+
   it('parseManifestText 处理 BOM 和无效 JSON', () => {
     const m = parseManifestText('﻿{"stickers":["a.png"]}', BASE);
     expect(m.packs[0].stickers).toHaveLength(1);

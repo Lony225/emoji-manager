@@ -25,6 +25,7 @@
     "samples": "node scripts/make-samples.mjs",
     "serve:samples": "node scripts/serve-samples.mjs",
     "e2e:electron": "node scripts/e2e-electron.mjs",
+    "e2e:pack": "node scripts/e2e-default-pack.mjs",
     "e2e:update": "node scripts/e2e-update-install.mjs",
     "release:notes": "node scripts/release-notes.mjs"
   },

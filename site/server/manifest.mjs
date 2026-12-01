@@ -8,8 +8,15 @@ import { Unzip, UnzipInflate, Zip, ZipPassThrough, ZipDeflate, strFromU8, strToU
 import { extFromBytes, extFromName, normalizeTags } from './images.mjs';
 import { packPath } from './store.mjs';
 
+/**
+ * 清单里的一张表情。hash（图片内容的 sha256）和 size 是给应用用的：
+ * 本机已经有同一张图时直接认领、不再下载；以后站点换了地址，内容没变的也不用重新下载。
+ */
 function stickerEntry(s, packId) {
-  return { id: s.id, url: `/images/${packId}/${s.file}`, name: s.name, tags: s.tags };
+  const entry = { id: s.id, url: `/images/${packId}/${s.file}`, name: s.name, tags: s.tags };
+  if (s.hash) entry.hash = s.hash;
+  if (s.size > 0) entry.size = s.size;
+  return entry;
 }
 
 /** 单个表情包的清单 */

@@ -9,7 +9,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync,
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSampleServer } from './serve-samples.mjs';
-import { Cdp, assertEq, check, findPage, results, sha256Hex, sleep, waitForFile, waitUntil, writeFakeInstaller, writeLatestYml } from './e2e-lib.mjs';
+import { Cdp, assertEq, check, closeApp, findPage, launchApp, results, sha256Hex, sleep, waitForFile, waitUntil, writeFakeInstaller, writeLatestYml } from './e2e-lib.mjs';
+import { runDefaultPackScenario } from './e2e-default-pack.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -21,33 +22,10 @@ const SAMPLE_PORT = 8788;
 const UPDATE_PORT = 8789;
 const args = new Set(process.argv.slice(2));
 
-// ---------------------------------------------------------------- 启动 / 关闭
+// ---------------------------------------------------------------- 启动
 
-function launch(dataDir, extraEnv = {}, port = PORT) {
-  // E2E_ELECTRON_BIN 可以指向打包后的可执行文件，用同一套测试验证安装包
-  const electronPath = process.env.E2E_ELECTRON_BIN || require('electron');
-  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, ...extraEnv };
-  delete env.VITE_DEV_SERVER_URL;
-  delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(electronPath, ['.', `--remote-debugging-port=${port}`], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  const logs = [];
-  child.stdout.on('data', (d) => logs.push(String(d)));
-  child.stderr.on('data', (d) => logs.push(String(d)));
-  const exited = new Promise((resolve) => child.on('exit', (code) => resolve(code)));
-  return { child, logs, exited };
-}
-
-async function closeApp(cdp, proc) {
-  // 走托盘菜单“退出”的同一条路（app.quit），验证最小化到托盘开启时也能正常退出并落盘
-  await Promise.race([cdp.eval('window.emojiBridge.quit()').catch(() => undefined), sleep(3000)]);
-  cdp.close();
-  const code = await Promise.race([proc.exited, sleep(10000).then(() => 'timeout')]);
-  if (code === 'timeout') {
-    proc.child.kill();
-    throw new Error('应用 10 秒内没有退出');
-  }
-  return code;
-}
+// E2E_ELECTRON_BIN 可以指向打包后的可执行文件，用同一套测试验证安装包
+const launch = (dataDir, extraEnv = {}, port = PORT) => launchApp(ROOT, dataDir, extraEnv, port);
 
 // ---------------------------------------------------------------- 主流程
 
@@ -1134,6 +1112,9 @@ async function main() {
       .split('\n')
       .filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l) && !/'net:fetchText': Error: 请求超时/.test(l));
     check('主进程没有报错', errorLines.length === 0, errorLines.slice(0, 2).join(' | '));
+
+    // ---- 默认表情包：本地起一个表情包网站，管理员实例上传同步，全新实例收到更新提示并下载（各自独立的数据目录）
+    await runDefaultPackScenario({ root: ROOT });
   } catch (e) {
     results.failures++;
     console.error('\n测试中断：', e.message);

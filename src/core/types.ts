@@ -17,9 +17,24 @@ export interface StickerSourceSubscription {
   remoteName: string;
   /** 远端提供的标签（含包级标签），用于与用户自己加的标签区分 */
   remoteTags: string[];
+  /**
+   * 图片内容的 sha256：下载时算出来的（平台算不出时用清单给的）。同步时靠它认出“还是那张图”
+   * （远端换了地址、挪了包都不用重新下载）。注意它和表情上的 hash 不是一回事：那个决定“导入时算不算重复”
+   * “局域网同步时要不要合并”，只有本地导入的和内置默认表情包的表情才有。
+   */
+  hash?: string;
 }
 
 export type StickerSource = StickerSourceLocal | StickerSourceSubscription;
+
+const SHA256_RE = /^[0-9a-f]{64}$/;
+
+/** 这张表情的图片内容哈希（sha256）：表情自己记着的，或者订阅来源里记着的；都没有就是 undefined */
+export function contentHash(s: { hash?: string; source: StickerSource }): string | undefined {
+  if (s.hash && SHA256_RE.test(s.hash)) return s.hash;
+  if (s.source.type === 'subscription' && s.source.hash && SHA256_RE.test(s.source.hash)) return s.source.hash;
+  return undefined;
+}
 
 export interface Sticker {
   id: string;
@@ -33,7 +48,10 @@ export interface Sticker {
   favorite: boolean;
   createdAt: number;
   updatedAt: number;
-  /** 本地导入时的 sha256，用于去重 */
+  /**
+   * 图片内容的 sha256，用于去重：导入同一张图时不重复添加，局域网同步时两边各有的同一张图合并成一条。
+   * 本地导入的表情有；内置默认表情包下载的也有（它们同样参加去重）；普通订阅下载的没有（内容哈希记在 source.hash 里）。
+   */
   hash?: string;
   /** 网格缩略图（thumbs/…webp，动图取第一帧、大图缩小）；没有则直接显示原图 */
   thumb?: string;
@@ -74,6 +92,14 @@ export interface Subscription {
   autoSync: boolean;
   /** 用户删除过的订阅表情（包 + 远端 id），同步时不再拉回 */
   hiddenKeys?: string[];
+  /** 应用内置的默认表情包（见 defaultPack.ts）：自动加入，不随“同步全部订阅”自动下载，有更新时先提示 */
+  builtin?: boolean;
+  /**
+   * 不套“订阅名”这一层根分类：每个包按自己的分组路径直接从一级分类放起，
+   * 认领本机已有分类时也按路径对（同一个父分类下的同名分类）。内置默认表情包用它，
+   * 这样服务器上的分类层级和本机一模一样，管理员在本机整理完再上传也对得上。
+   */
+  flat?: boolean;
 }
 
 export type GridSize = 'small' | 'medium' | 'large';
@@ -108,6 +134,10 @@ export interface Settings {
   lanSync: boolean;
   /** 发现已配对的设备在线、或本机资料有改动时自动同步 */
   lanAutoSync: boolean;
+  /** 默认表情包：定期到官方源看有没有新内容，有就提示更新 */
+  defaultPack: boolean;
+  /** 默认表情包有更新时直接下载，不先询问 */
+  defaultPackAutoUpdate: boolean;
 }
 
 export type TapAction = 'share' | 'copy';
@@ -146,6 +176,8 @@ export const DEFAULT_SETTINGS: Settings = {
   tapAction: 'share',
   lanSync: false,
   lanAutoSync: true,
+  defaultPack: true,
+  defaultPackAutoUpdate: false,
 };
 
 export function emptyLibrary(): Library {

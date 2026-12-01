@@ -2,7 +2,14 @@ import { create } from 'zustand';
 import { platform } from '../platform';
 import { newId } from './ids';
 import { applyOps, type LibraryOp } from './ops';
-import { errorMessage, syncSubscription as runSync, type SyncProgress, type SyncResult } from './subscription/sync';
+import {
+  errorMessage,
+  previewSubscription as runPreview,
+  syncSubscription as runSync,
+  type SyncPreview,
+  type SyncProgress,
+  type SyncResult,
+} from './subscription/sync';
 import { extFromBytes, extFromName, fileStem, sha256Hex } from './images';
 import { migrate, pruneTombstones } from './migrate';
 import { SUBSCRIPTIONS_ENABLED } from './features';
@@ -100,6 +107,9 @@ export interface LibraryState extends Library {
 
   addSubscription: (url: string) => Promise<{ subscription: Subscription; result: SyncResult }>;
   syncSubscription: (id: string) => Promise<SyncResult>;
+  /** 只拉清单做比对：现在同步的话要下载 / 删除多少。不下载，也不改资料 */
+  previewSubscription: (id: string) => Promise<SyncPreview>;
+  /** 同步全部订阅（内置的默认表情包不在其内：它有自己的“有更新先提示”流程） */
   syncAll: (onlyAuto?: boolean) => Promise<void>;
   updateSubscription: (id: string, patch: Partial<Pick<Subscription, 'deleteRemoved' | 'autoSync'>>) => void;
   removeSubscription: (id: string, deleteStickers: boolean) => Promise<void>;
@@ -565,8 +575,14 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
       }
     },
 
+    async previewSubscription(id) {
+      const sub = get().subscriptions.find((s) => s.id === id);
+      if (!sub) throw new Error('订阅不存在');
+      return runPreview(sub, { categories: get().categories, stickers: get().stickers }, { platform, now: Date.now, newId });
+    },
+
     async syncAll(onlyAuto = false) {
-      const subs = get().subscriptions.filter((s) => !onlyAuto || s.autoSync);
+      const subs = get().subscriptions.filter((s) => !s.builtin && (!onlyAuto || s.autoSync));
       for (const sub of subs) {
         try {
           await get().syncSubscription(sub.id);
@@ -582,6 +598,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
 
     async removeSubscription(id, deleteStickers) {
       if (get().syncStatus[id]?.running) throw new Error('订阅正在同步，请稍后再删除');
+      if (get().subscriptions.find((s) => s.id === id)?.builtin) throw new Error('默认表情包是内置的，不想要可以在设置里关掉');
       const mine = get().stickers.filter((s) => s.source.type === 'subscription' && s.source.subscriptionId === id);
       if (deleteStickers) {
         await get().deleteStickers(mine.map((s) => s.id));
@@ -685,7 +702,7 @@ async function applyDesktop(s: Settings): Promise<void> {
 function assertCanPlace(cats: Category[], id: string, parentId: string | null): void {
   const me = cats.find((c) => c.id === id);
   if (!me) throw new Error('分类不存在');
-  if (me.subscriptionId && me.packKey && me.packKey !== 'root') throw new Error('订阅里的表情包分类由订阅管理，不能单独移动');
+  if (me.subscriptionId && me.packKey && me.packKey !== 'root') throw new Error('这个分类是表情包自带的，放在哪一层由表情包的来源决定，不能单独移动');
   if (parentId) {
     const parent = cats.find((c) => c.id === parentId);
     if (!parent) throw new Error('目标分类不存在');

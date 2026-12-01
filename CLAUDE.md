@@ -10,12 +10,21 @@
 - 发现工作区文件内容比 `HEAD` 旧（像被还原成旧快照），先用 `git checkout HEAD -- <文件>` 恢复，再把自己的改动合并上去，不要把旧内容提交回去。
 
 ## 验证
-- `pnpm typecheck`、`pnpm test`、`pnpm e2e:electron`（真实 Electron，占用 9333 / 9334 / 8788 / 8789 端口）。
+- `pnpm typecheck`、`pnpm test`、`pnpm e2e:electron`（真实 Electron，占用 9333 / 9334 / 8788 / 8789 / 8790 端口）。测试会弹出窗口：被别的窗口挡住没关系（启动参数里关了遮挡检测），但别最小化，最小化后页面不出帧，等界面的步骤会超时。
+- 改了默认表情包（`src/core/defaultPack.ts`、`src/core/publish.ts`、`src/core/subscription/`、`src/ui/defaultPack*.ts`、`electron/site.ts`）或网站（`site/`）：`pnpm e2e:pack` 只跑那一段（本地起一个网站，一个实例当管理员上传同步，另一个全新实例收提示并下载；`pnpm e2e:electron` 最后也会跑它），网站接口另有 `pnpm --dir site test`。测试启动的应用带 `EMOJI_DEFAULT_SOURCE=none`，不连线上的服务器。
 - 改了内置更新（`electron/updater.ts`、安装包配置、CI 发布的文件）还要跑 `pnpm e2e:update`：打两个带 E2E 标识的真实安装包装到 `.e2e-tmp` 下的临时目录，走完「应用内下载 → 静默安装 → 自动重启」，跑完自动卸载。它不碰 `release/` 和本机正式安装的程序（`D:\EmojiManager`），但期间别手动打开测试版。
 - 打包：`pnpm exec electron-builder --win nsis portable --config.directories.output=<临时目录>`，再把安装包拷到 `release/`（用户常开着 `release/` 里的程序，直接在 `release/` 打包会被文件锁挡住）。
 - 安卓：`pnpm dist:android --dev` 打 apk 到 `release/`（文件名带 `-dev-日期`）。脚本自动用 `D:\Android\Android Studio\jbr`（JDK 21；系统 `JAVA_HOME` 是 17，编不了）和 `D:\Android\Sdk`，缺的 SDK 组件 Gradle 自动下载。签名密钥在 `G:\emoji-manager-keys\`（`android-release.jks` + `keystore.properties`，已复制一份到 `android/keystore.properties`，均不入库，丢了就不能覆盖安装了）。
 - 安卓真机 / 模拟器验证：`D:\Android\Sdk\platform-tools\adb.exe install -r <apk>`。本机有一个 Android 16 模拟器 `emoji36`（AVD 在 `D:\Android\avd`，启动要设 `ANDROID_AVD_HOME=D:/Android/avd`，`emulator -avd emoji36 -no-window -gpu swiftshader_indirect`，大约 1 分钟开机）。Git Bash 里 adb 的设备路径要加 `MSYS_NO_PATHCONV=1`，否则 `/sdcard/...` 会被改成 Windows 路径；`sdkmanager.bat` 的包名里有分号会被 cmd 拆开，用 `--package_file` 传。调试包（`--debug`）开了 WebView 调试，可以 `adb forward tcp:9222 localabstract:webview_devtools_remote_<pid>` 后用 CDP 在页面里执行 JS（`.e2e-tmp/android-test/cdp.mjs` 是现成的小工具）；正式包不打日志。
 - `android/app/src/main/assets/public`、`capacitor.config.json`、`capacitor.plugins.json`、`res/xml/config.xml` 是 `cap sync` 生成的，不入库；改了 `src/` 要重新 `pnpm android:sync`。
+
+## 默认表情包与它的服务器
+- 应用内置的默认表情包从表情包网站（`site/`）同步，地址写在 `src/core/defaultPack.ts` 的 `DEFAULT_PACK_SOURCE`，现在是 `http://202.189.13.209:30037`：XMM 那台服务器，在服务商的 NAT 后面，公网 30037 转发到它的 8091（nginx），再到 Node（127.0.0.1:8844）。没有域名和证书，是纯 HTTP。**端口转发由用户在服务商那边配**：需要新端口时只定内网端口并告诉用户，公网端口等用户给。
+- 部署：`bash site/deploy/deploy.sh`（默认 XMM；`--init` 是第一次；`DEPLOY_HOST=PP` 是原来那台带域名的）。服务名 `emoji-site`，数据在 `/var/www/emoji/data`，Node 在 `/opt/emoji-node`（单独放的一份，别动机器上其他服务的）。XMM 上还跑着别的项目的服务，不要碰。
+- 管理员口令在 `G:\emoji-manager-keys\emoji-site-admin-password.txt`（不入库；不要把内容打印到输出里，要用就让命令直接读文件）。换口令的命令见 `site/README.md`。
+- 服务器上放什么内容由用户自己决定：用应用里的「上传同步」或网站的 `/admin`。不要替用户往线上传表情；线上做验证只用临时数据，验完删掉。
+- XMM 往外发只有 250–350 KB/s（2026-12-01 两次实测：5 MB 用了 15–20 秒）：全套鸭牌 380 MB 一个人下完大约要二十多分钟，几个人同时下更慢，改下载相关的逻辑时别假设网速快。
+- `src/core/ids.ts` 的 `stableId`（默认表情包的分类 / 表情编号就是它算的）算法不能改：改了，已经装出去的设备上的编号就和新版本对不上，局域网同步会多出一套。`ids.test.ts` 里写死的两个期望值挂了，要改回算法而不是改期望值。
 
 ## 环境
 - 直连 GitHub 经常超时：`gh` 用 `HTTPS_PROXY=http://127.0.0.1:7897`，本仓库已配置 `git config http.proxy`。

@@ -22,12 +22,16 @@ const os: EmojiBridge['os'] =
 const windowRole: EmojiBridge['windowRole'] = process.argv.includes('--emoji-window-role=float') ? 'float' : 'main';
 // 以及这种运行方式能不能在应用里直接安装更新（Windows 安装版才行）
 const installUpdates = process.argv.includes('--emoji-updates=builtin');
+// 默认表情包换了源（环境变量 EMOJI_DEFAULT_SOURCE）时，主进程把地址放在启动参数里
+const DEFAULT_SOURCE_ARG = '--emoji-default-source=';
+const defaultPackSource = process.argv.find((a) => a.startsWith(DEFAULT_SOURCE_ARG))?.slice(DEFAULT_SOURCE_ARG.length) || undefined;
 
 const bridge: EmojiBridge = {
   os,
   arch: process.arch,
   windowRole,
   installUpdates,
+  defaultPackSource,
   readText: (rel) => invoke('fs:readText', rel),
   writeText: (rel, text) => invoke('fs:writeText', rel, text),
   readBytes: (rel) => invoke('fs:readBytes', rel),
@@ -38,6 +42,8 @@ const bridge: EmojiBridge = {
   fetchText: (url, timeoutMs) => invoke('net:fetchText', url, timeoutMs),
   download: (url, rel, timeoutMs) => invoke('net:download', url, rel, timeoutMs),
   fetchBytes: (url, timeoutMs) => invoke('net:fetchBytes', url, timeoutMs),
+  siteRequest: (req) => invoke('site:request', req),
+  siteUpload: (req) => invoke('site:upload', req),
   copyImagePng: (png) => invoke('clipboard:copyImagePng', png),
   paste: () => invoke('clipboard:paste'),
   copyFile: (rel) => invoke('clipboard:copyFile', rel),

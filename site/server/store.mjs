@@ -14,12 +14,17 @@ export function newId() {
   return crypto.randomUUID().replace(/-/g, '').slice(0, 16);
 }
 
-async function atomicWrite(file, text) {
+async function atomicWrite(file, text, mode) {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp-${process.pid}`;
-  await fsp.writeFile(tmp, text);
+  await fsp.writeFile(tmp, text, mode ? { mode } : undefined);
+  // 文件已经存在时 writeFile 的 mode 不生效：再设一次，保证换上去的文件就是这个权限
+  if (mode) await fsp.chmod(tmp, mode).catch(() => undefined);
   await fsp.rename(tmp, file);
 }
+
+/** config.json 里有会话签名密钥和口令哈希：只让运行服务的用户自己读写 */
+const CONFIG_MODE = 0o600;
 
 function cleanName(s, fallback) {
   const v = typeof s === 'string' ? s.trim().slice(0, 80) : '';
@@ -109,7 +114,10 @@ export class Store {
     }
     if (!this.config || typeof this.config.secret !== 'string') {
       this.config = { secret: crypto.randomBytes(32).toString('hex'), passwordSalt: '', passwordHash: '' };
-      await atomicWrite(this.configFile, JSON.stringify(this.config, null, 2));
+      await atomicWrite(this.configFile, JSON.stringify(this.config, null, 2), CONFIG_MODE);
+    } else {
+      // 老版本写出来的是人人可读：顺手收紧
+      await fsp.chmod(this.configFile, CONFIG_MODE).catch(() => undefined);
     }
     if (initialPassword) await this.setPassword(initialPassword);
   }
@@ -118,10 +126,14 @@ export class Store {
     return !!(this.config.passwordHash && this.config.passwordSalt);
   }
 
+  /**
+   * 设置管理员口令。会话签名密钥跟着一起换：改了口令，之前发出去的登录（网页的 cookie、应用里存的令牌）全部作废——
+   * 口令泄露了去改口令，就应该连同已经登录着的人一起踢掉。
+   */
   async setPassword(password) {
     const { salt, hash } = hashPassword(password);
-    this.config = { ...this.config, passwordSalt: salt, passwordHash: hash };
-    await atomicWrite(this.configFile, JSON.stringify(this.config, null, 2));
+    this.config = { ...this.config, secret: crypto.randomBytes(32).toString('hex'), passwordSalt: salt, passwordHash: hash };
+    await atomicWrite(this.configFile, JSON.stringify(this.config, null, 2), CONFIG_MODE);
   }
 
   /** 串行执行一个修改并落盘 */

@@ -138,7 +138,8 @@ async function settleKilled() {
 
 /** 启动安装好的应用（带调试端口、独立数据目录），连上主窗口；带单实例锁撞车时的一次重试 */
 async function launchInstalled() {
-  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir };
+  // 默认表情包关掉：这个测试只管安装和升级，不去连表情包服务器
+  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none' };
   delete env.ELECTRON_RUN_AS_NODE;
   for (let attempt = 0; attempt < 2; attempt++) {
     await settleKilled();

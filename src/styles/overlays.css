@@ -1299,3 +1299,44 @@ kbd {
     border-bottom: 1px solid var(--line);
   }
 }
+
+/* 默认表情包：这次更新有什么 / 上传同步要做哪些事 */
+.pack-changes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pack-changes li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pack-changes li.danger {
+  color: var(--danger);
+}
+
+.pack-changes li svg {
+  flex: none;
+}
+
+/* 顶栏的“表情包更新”按钮：右上角一个小红点，更新完才消失 */
+.topbar .pack-update {
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+
+.topbar .pack-update .dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--bg);
+}

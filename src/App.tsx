@@ -42,6 +42,9 @@ import { installThumbWorker } from './ui/thumbs';
 import { installMobileHandlers } from './ui/mobile';
 import { installLanSync } from './ui/lan';
 import { LanDevicesDialog } from './components/dialogs/LanDevicesDialog';
+import { DefaultPackDialog } from './components/dialogs/DefaultPackDialog';
+import { PublishDialog } from './components/dialogs/PublishDialog';
+import { installDefaultPack } from './ui/defaultPack';
 import { useTheme } from './ui/hooks';
 
 function useShortcuts() {
@@ -193,6 +196,10 @@ function Dialogs() {
       return <MakerDialog key={dialog.source.type === 'sticker' ? dialog.source.id : dialog.source.file.name} source={dialog.source} />;
     case 'memeTemplates':
       return <MemeTemplatesDialog key={dialog.stickerId ?? ''} stickerId={dialog.stickerId} />;
+    case 'defaultPack':
+      return <DefaultPackDialog />;
+    case 'publishPack':
+      return <PublishDialog key={dialog.rootId ?? ''} rootId={dialog.rootId} />;
     default:
       return null;
   }
@@ -223,6 +230,7 @@ export function App() {
     installMobileHandlers();
     installLanSync();
     installUpdateListener();
+    installDefaultPack();
     if (!useLibraryStore.getState().settings.checkUpdatesOnStart) return;
     const timer = setTimeout(() => void runUpdateCheck(false), 4000);
     return () => clearTimeout(timer);

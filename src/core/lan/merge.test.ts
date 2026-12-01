@@ -90,6 +90,23 @@ describe('mergeStates', () => {
     expect(plan.local.stickers).toEqual([{ sticker: st('s1', 'x', { categoryId: null, updatedAt: 100 }), file: 'keep' }]);
   });
 
+  it('某一边自己就有两条内容相同的表情：都留着，不当成重复合并', () => {
+    // a 的两个分类里各有同一张图（默认表情包里就可能这样），b 什么都没有
+    const a = state('a', [cat('c1', '甲'), cat('c2', '乙')], [st('x1', '同图', { hash: 'h1', categoryId: 'c1' }), st('x2', '同图', { hash: 'h1', categoryId: 'c2' })]);
+    const b = state('b');
+    const plan = mergeStates(a, b, NOW);
+    expect(sideOpsEmpty(plan.local)).toBe(true);
+    expect(plan.remote.stickers.map((o) => [o.sticker.id, o.file])).toEqual([
+      ['x1', 'fetch'],
+      ['x2', 'fetch'],
+    ]);
+    expect(plan.deleted).toEqual([]);
+    // b 同步过来之后两边都是这两条，再合并一次没有任何动作（不会来回折腾）
+    const b2 = state('b', a.categories, a.stickers);
+    const again = mergeStates(a, b2, NOW);
+    expect(sideOpsEmpty(again.local) && sideOpsEmpty(again.remote)).toBe(true);
+  });
+
   it('两边各自导入过同一张图（hash 相同）：合并成一条，另一边改名复用自己的文件，不用传', () => {
     const a = state('a', [], [st('old', '先导入的', { hash: 'h1', createdAt: 100, updatedAt: 100 })]);
     const b = state('b', [], [st('new', '后导入但改过名', { hash: 'h1', createdAt: 200, updatedAt: 300, tags: ['t'] })]);

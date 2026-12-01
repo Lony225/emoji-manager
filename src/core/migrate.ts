@@ -35,6 +35,7 @@ function migrateSource(raw: unknown, subIds: Set<string>): StickerSource {
   const remoteId = str(raw.remoteId);
   // 订阅已经不存在的表情降级为本地表情
   if (!subscriptionId || !packKey || !remoteId || !subIds.has(subscriptionId)) return { type: 'local' };
+  const hash = str(raw.hash);
   return {
     type: 'subscription',
     subscriptionId,
@@ -43,6 +44,7 @@ function migrateSource(raw: unknown, subIds: Set<string>): StickerSource {
     url: str(raw.url),
     remoteName: str(raw.remoteName),
     remoteTags: strList(raw.remoteTags),
+    ...(/^[0-9a-f]{64}$/.test(hash) ? { hash } : {}),
   };
 }
 
@@ -63,6 +65,8 @@ function migrateSettings(raw: Record<string, unknown>): Settings {
   if (raw.tapAction === 'share' || raw.tapAction === 'copy') s.tapAction = raw.tapAction;
   if (typeof raw.lanSync === 'boolean') s.lanSync = raw.lanSync;
   if (typeof raw.lanAutoSync === 'boolean') s.lanAutoSync = raw.lanAutoSync;
+  if (typeof raw.defaultPack === 'boolean') s.defaultPack = raw.defaultPack;
+  if (typeof raw.defaultPackAutoUpdate === 'boolean') s.defaultPackAutoUpdate = raw.defaultPackAutoUpdate;
   return s;
 }
 
@@ -114,6 +118,8 @@ export function migrate(raw: unknown): Library {
           deleteRemoved: s.deleteRemoved !== false,
           autoSync: s.autoSync !== false,
           hiddenKeys: Array.isArray(s.hiddenKeys) ? strList(s.hiddenKeys) : undefined,
+          builtin: s.builtin === true ? true : undefined,
+          flat: s.flat === true ? true : undefined,
         }),
       );
   }
