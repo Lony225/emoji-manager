@@ -802,8 +802,9 @@ function createMainWindow(showOnReady: boolean): BrowserWindow {
     autoHideMenuBar: true,
     backgroundColor: windowBackground(),
     icon: process.platform === 'darwin' ? undefined : ICON_PATH,
-    // 后台跑测试：不进任务栏，也不能被最小化（最小化的窗口不出帧，测试会卡住）
-    ...(E2E_BACKGROUND ? { skipTaskbar: true, minimizable: false } : {}),
+    // 后台跑测试：不进任务栏，不能被最小化（最小化的窗口不出帧，测试会卡住），也不可激活——
+    // 光是“显示时不激活”还不够：用户关掉或切走手上的窗口时，系统会把焦点让给下一个窗口，可能正好轮到它
+    ...(E2E_BACKGROUND ? { skipTaskbar: true, minimizable: false, focusable: false } : {}),
     webPreferences: webPreferences('main'),
   });
   mainWindow = win;
@@ -882,6 +883,8 @@ function createFloatWindow(): BrowserWindow {
     title: '表情浮窗',
     backgroundColor: windowBackground(),
     icon: process.platform === 'darwin' ? undefined : ICON_PATH,
+    // 后台跑测试：和主窗口一样不可激活（见 createMainWindow）
+    ...(E2E_BACKGROUND ? { focusable: false } : {}),
     webPreferences: webPreferences('float'),
   });
   floatWindow = win;
@@ -1080,8 +1083,10 @@ function registerIpc(): void {
     await fsp.rm(dst, { force: true });
     try {
       await placeBundledFile(path.join(dir, 'files', `${hash}.${meta.ext}`), dst);
-      // 放过去之后把内容读一遍算哈希：同步那边要和清单核对（硬链接和安装目录里的是同一份数据，那份万一坏了能发现）
-      return await hashFile(dst);
+      // 放过去之后把内容读一遍算哈希（硬链接和安装目录里的是同一份数据）：安装包里的那份万一坏了、被改过，不能当成这张图收下
+      const placed = await hashFile(dst);
+      if (placed.sha256 !== hash) throw new Error('安装包里带的这张图内容不对');
+      return placed;
     } catch (e) {
       await fsp.rm(dst, { force: true }).catch(() => undefined);
       throw e;

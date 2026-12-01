@@ -311,7 +311,7 @@ export async function runDefaultPackScenario({ root }) {
 
     // ---- 安装包自带的默认表情包（Windows 安装版、macOS 的包里带着一份）：用环境变量指给应用一个放着同样内容的目录
     console.log('\n安装包自带的默认表情包');
-    /** 另起一个实例跑 fn，跑完正常退出并看主进程有没有报错（连不上服务器时网络请求的报错不算） */
+    /** 另起一个实例跑 fn，跑完正常退出并看主进程有没有报错（连不上服务器时网络请求的报错、故意弄坏的自带图片被拒收的报错不算） */
     const withInstance = async (label, dir, extraEnv, fn) => {
       mkdirSync(dir, { recursive: true });
       const proc = launchApp(root, dir, extraEnv, PORT_A);
@@ -319,7 +319,7 @@ export async function runDefaultPackScenario({ root }) {
       const cdp = await connect(PORT_A, label);
       await fn(cdp);
       const code = await closeApp(cdp, proc);
-      const errs = proc.logs.join('').split('\n').filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l) && !/'net:(fetchText|download)': Error/.test(l));
+      const errs = proc.logs.join('').split('\n').filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l) && !/'(net:(fetchText|download)|seed:copy)': Error/.test(l));
       check(`${label} 正常退出，主进程没有报错`, code === 0 && errs.length === 0, `${code} ${errs.slice(0, 2).join(' | ')}`);
     };
     const libOf = (cdp) =>
@@ -423,7 +423,7 @@ export async function runDefaultPackScenario({ root }) {
       await e.waitFor('window.__defaultPackStore.getState().checkedAt ? 1 : 0', 20000, 'E 第一次联网检查');
       await idle(e, 'E 空闲');
       const pv = (await packStore(e)).preview;
-      check('联网后提示还差的：少的那张和服务器上新加的那张要下载', !!pv && pv.added === 2 && pv.removed === 0, JSON.stringify(pv));
+      check('联网后提示还差的：坏的、少的、服务器上新加的，一共 3 张要下载（坏的那张不再当成“自带的”悄悄处理）', !!pv && pv.added === 3 && pv.removed === 0 && pv.quiet === 0, JSON.stringify(pv));
       const re = await e.eval('window.__defaultPackActions.updateDefaultPack()');
       const after = await libOf(e);
       check('下载更新：坏的那张也改成从服务器下，最后一张不少、内容都对', !!re && re.added === 3 && re.failed === 0 && after.stickers.length === total + 1 && intact(dirE, after.stickers) && imageHits.length === hitsE + 3, JSON.stringify(re));

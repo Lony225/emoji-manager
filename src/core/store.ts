@@ -110,9 +110,10 @@ export interface LibraryState extends Library {
   /** onMoved：同步过程中有分类换了编号（旧 → 新）时马上通知，界面据此把当前打开的分类跟过去 */
   /**
    * 同步一个订阅。bundledOnly（只对内置的默认表情包有意义）：不联网，拿安装包自带的清单快照、只装安装包自带的那些图，
-   * 没带的不下载、本机已有的不删——第一次把自带的装进资料库时用
+   * 没带的不下载、本机已有的不删——第一次把自带的装进资料库时用。
+   * noDownload：这次不许联网下载图片，只做不用下载的事（自动做掉“不用问的小改动”时用）
    */
-  syncSubscription: (id: string, hooks?: { onMoved?: (moved: Record<string, string>) => void; bundledOnly?: boolean }) => Promise<SyncResult>;
+  syncSubscription: (id: string, hooks?: { onMoved?: (moved: Record<string, string>) => void; bundledOnly?: boolean; noDownload?: boolean }) => Promise<SyncResult>;
   /** 只拉清单做比对：现在同步的话要下载 / 删除多少。不下载，也不改资料 */
   previewSubscription: (id: string) => Promise<SyncPreview>;
   /** 同步全部订阅（内置的默认表情包不在其内：它有自己的“有更新先提示”流程） */
@@ -185,7 +186,15 @@ function loadBundled(): Promise<{ manifest: string; seed: SeedSource } | null> {
     .then((pack) => {
       if (!pack) return null;
       const files = new Map(Object.entries(pack.files));
-      const seed: SeedSource = { find: (hash) => files.get(hash), copy: (hash, rel) => platform.copyBundled(hash, rel) };
+      const seed: SeedSource = {
+        find: (hash) => files.get(hash),
+        // 拿不成的（文件坏了、没了）这次运行里就不再当它“带着”：之后的比对会把它算成要下载的，照常提示用户
+        copy: (hash, rel) =>
+          platform.copyBundled(hash, rel).catch((e: unknown) => {
+            files.delete(hash);
+            throw e;
+          }),
+      };
       return { manifest: pack.manifest, seed };
     })
     .catch(() => null);
@@ -605,6 +614,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
             onMoved: hooks?.onMoved,
             seed: bundled?.seed,
             seedOnly: bundledOnly,
+            noDownload: hooks?.noDownload === true,
           },
           (progress) => setStatus(id, { running: true, progress }),
         );

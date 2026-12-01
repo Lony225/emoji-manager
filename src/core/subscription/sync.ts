@@ -35,6 +35,11 @@ export interface SyncDeps {
    * 拿安装包里的清单快照做第一次导入时用——快照可能比服务器上的旧，不能据此去下载或删改
    */
   seedOnly?: boolean;
+  /**
+   * 这次同步不许联网下载图片：只做不用下载的事（改名、认领、从安装包自带的图里拿）。
+   * 自动做掉“不用问的小改动”时用——安装包里带的图万一拿不成，不能悄悄改成去下载，留着等下次比对算进“要下载的”再问用户
+   */
+  noDownload?: boolean;
 }
 
 export interface SyncProgress {
@@ -783,7 +788,9 @@ export async function syncSubscription(
   const plan = buildPlan(sub, aligned.snap, remote, now, newId, deps.seed);
   apply(plan.catOps);
   apply(plan.immediate);
-  const { tasks } = plan;
+  // 不许下载时（只装自带的、或者只做不用问的小改动）：只留安装包里带着的那些，其余的等下一次
+  const noDownload = seedOnly || deps.noDownload === true;
+  const tasks = noDownload ? plan.tasks.filter((t) => t.seeded) : plan.tasks;
   let updated = plan.updated;
 
   // 3. 下载（安装包里带着的直接拿）
@@ -801,7 +808,7 @@ export async function syncSubscription(
       // 安装包里带着这张图就直接拿；拿不成（文件坏了、被删了）再去下载
       let dl = task.seeded ? await takeFromSeed(rs, task.seeded, deps, fileId).catch(() => undefined) : undefined;
       if (dl) bundled++;
-      else if (seedOnly) throw new Error('安装包里带的这张图用不了');
+      else if (noDownload) throw new Error('安装包里带的这张图用不了');
       else dl = await downloadSticker(rs, deps, fileId);
       const t = now();
       if (task.kind === 'new') {

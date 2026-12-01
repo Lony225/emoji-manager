@@ -881,6 +881,20 @@ describe('内置的默认表情包（builtin + flat）', () => {
     expect(h.state.subscriptions[0].lastSuccessAt).toBeUndefined();
   });
 
+  it('不许下载的同步（自动做掉不用问的小改动时）：安装包里的图拿不成就留着，不悄悄去下载', async () => {
+    const h = harness({ [MANIFEST]: siteV1, ...img }, { subscriptions: [builtin()] });
+    withSeed(h, { [H1]: PNG, [H2]: PNG }, { gone: [H2] });
+    h.deps.noDownload = true;
+    const r = await h.run();
+    expect(r).toMatchObject({ added: 1, failed: 1, bundled: 1 });
+    expect(h.requests).toEqual([MANIFEST]); // 明明下得到，也没有去下
+    expect(h.state.stickers.map((s) => s.name)).toEqual(['一']);
+    // 允许下载的那种同步（用户点了“下载更新”）才去下
+    h.deps.noDownload = false;
+    expect(await h.run()).toMatchObject({ added: 1, failed: 0 });
+    expect(h.state.stickers.map((s) => s.name).sort()).toEqual(['一', '二']);
+  });
+
   it('远端换了图、新图安装包里正好带着：直接换上，不下载', async () => {
     const mine: Sticker = { ...localSticker('x1', H3), source: subSource('pA', 's1', H3, '一') };
     const moved = site([{ key: 'pA', name: 'A', group: '皮皮 / 鸭牌', stickers: [{ id: 's1', url: '/images/pA/1-new.png', name: '一', hash: H1, size: PNG.length }] }]);

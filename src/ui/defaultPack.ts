@@ -234,7 +234,8 @@ export async function updateDefaultPack(opts: { silent?: boolean } = {}): Promis
   ensureSubscription();
   store.patch({ updating: true, error: undefined });
   try {
-    const result = await useLibraryStore.getState().syncSubscription(DEFAULT_PACK_ID, { onMoved: followMovedCategories });
+    // silent = 自动做掉不用问的小改动：这种同步不许联网下载图片（安装包里带的图万一拿不成，留到下次比对再问用户）
+    const result = await useLibraryStore.getState().syncSubscription(DEFAULT_PACK_ID, { onMoved: followMovedCategories, noDownload: opts.silent === true });
     // 同步完再比对一次：正常已经没有差异；有没下载成功的会留在这里，可以再点一次
     const preview = await useLibraryStore
       .getState()
