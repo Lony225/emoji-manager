@@ -13,6 +13,12 @@
 //
 // 正常升级核对完之后还有一段“旧版卸不掉时也能升级”：把旧版装回去，往安装目录里放一个路径很深的文件，再把 %TEMP% 指到一个很深的目录，
 // 让旧版的卸载程序搬不动它（2026-12-02 本机的 1.5.0 自测包升 1.6.3 就是这样卡住的），核对新安装程序会自己清掉旧文件接着装（build/installer.nsh）。
+//
+// “立即安装并重启”装完之后，安装程序会请资源管理器把新版打开，这一步也核对：应用确实起来了，资源管理器没有弹报错框。
+// 以前这里只打一行提示、不算失败，理由写的是“自动化会话里没有资源管理器”——其实有，是它在这台机器上打不开开始菜单里的
+// 快捷方式：每跑一次，桌面上就留下一个 “Windows 找不到文件 '…\表情包管理器 E2E.lnk'” 的框（它属于资源管理器的进程，
+// “测试的窗口全程在后台”那一项盯不到）。现在安装程序改成直接启动主程序（build/installer.nsh 的 customInstall）；
+// 万一再弹，这个脚本会当场把框关掉并记一项失败，不把它留在桌面上。
 import { spawn, execFileSync } from 'node:child_process';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -31,6 +37,8 @@ const PORT = 9335;
 const FEED_PORT = 8790;
 const PRODUCT = 'Emoji Manager E2E';
 const EXE_NAME = `${PRODUCT}.exe`;
+/** 测试版在开始菜单和桌面上的快捷方式名 */
+const SHORTCUT = '表情包管理器 E2E';
 const CACHE_DIR = path.join(process.env.LOCALAPPDATA, 'emoji-manager-e2e-updater');
 const APPDATA_DIR = path.join(process.env.APPDATA, PRODUCT);
 /** --seed：安装包里带上默认表情包（真实内容），多核对几项 */
@@ -116,6 +124,227 @@ function killByPath(file) {
   }
 }
 
+/**
+ * 一条 PowerShell 问清三件事（合在一起，省得起三次）：
+ * - shell：有没有在运行的资源管理器（没有桌面的环境里，“装完自动打开”没法核对）；
+ * - main：从测试安装目录启动的主进程——谁启动的（parent）、带什么参数（cmd）；没在运行是 null；
+ * - closed：资源管理器弹出来的 “Windows 找不到文件 '…\<测试版的快捷方式>.lnk'” 报错框的标题。看到就当场关掉（等于点“确定”），
+ *   不把它留在用户的桌面上。这种框属于资源管理器的进程，“测试的窗口全程在后台”那一项盯不到，所以在这里查。
+ */
+function relaunchState() {
+  const script = `
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -Namespace EmojiE2E -Name Dlg -MemberDefinition '
+public delegate bool EnumProc(System.IntPtr hWnd, System.IntPtr lParam);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, System.IntPtr lParam);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(System.IntPtr hWnd, System.Text.StringBuilder sb, int max);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr hWnd, System.Text.StringBuilder sb, int max);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint processId);
+[DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr hWnd, uint msg, System.IntPtr w, System.IntPtr l);'
+$explorers = @{}
+foreach ($p in (Get-Process -Name explorer)) { $explorers[[string]$p.Id] = $true }
+$closed = New-Object System.Collections.ArrayList
+$cb = [EmojiE2E.Dlg+EnumProc] {
+  param($h, $l)
+  $t = New-Object System.Text.StringBuilder 600
+  [void][EmojiE2E.Dlg]::GetWindowText($h, $t, 600)
+  if ($t.ToString().EndsWith('${psq(SHORTCUT)}.lnk')) {
+    $c = New-Object System.Text.StringBuilder 64
+    [void][EmojiE2E.Dlg]::GetClassName($h, $c, 64)
+    $owner = [uint32]0
+    [void][EmojiE2E.Dlg]::GetWindowThreadProcessId($h, [ref]$owner)
+    if ($c.ToString() -eq '#32770' -and $explorers.ContainsKey([string]$owner)) {
+      [void][EmojiE2E.Dlg]::PostMessage($h, 0x0010, [System.IntPtr]::Zero, [System.IntPtr]::Zero)
+      [void]$closed.Add($t.ToString())
+    }
+  }
+  return $true
+}
+[void][EmojiE2E.Dlg]::EnumWindows($cb, [System.IntPtr]::Zero)
+$main = $null
+foreach ($p in (Get-CimInstance Win32_Process -Filter "Name = '${EXE_NAME}'")) {
+  if ($p.ExecutablePath -eq '${psq(exe)}' -and ([string]$p.CommandLine) -notmatch '--type=') {
+    $parent = Get-CimInstance Win32_Process -Filter ("ProcessId = {0}" -f $p.ParentProcessId)
+    $main = @{ pid = [int]$p.ProcessId; parent = [string]$parent.Name; cmd = [string]$p.CommandLine }
+  }
+}
+@{ shell = ($explorers.Count -gt 0); main = $main; closed = @($closed) } | ConvertTo-Json -Compress -Depth 3
+`;
+  const st = psJson(script);
+  return st ? { shell: st.shell !== false, main: st.main ?? null, closed: Array.isArray(st.closed) ? st.closed : [] } : { shell: true, main: null, closed: [] };
+}
+
+/** 跑一段 PowerShell（脚本经 -EncodedCommand 传过去，引号和中文都不用操心），把它输出的那个 JSON 对象解析出来；跑不成返回 null */
+function psJson(script) {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      windowsHide: true,
+    });
+    return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 诊断用（“旧版卸不掉时也能升级”那一步没成时看）：安装程序认“旧版本还在不在运行”看两样东西，这里照样看一遍——
+ * - error：主程序文件能不能用安装程序那种方式打开（读写、只许别人读，就是 NSIS 的 FileOpen … a）；打得开是空串，打不开是错误码；
+ * - holders：打不开时是谁占着（问 Windows 的 Restart Manager：认得出开着它、正在运行它的进程；在驱动里打开的、
+ *   或者进程已经退出只是还没被系统回收的认不出）；
+ * - running：从测试安装目录启动的进程。
+ */
+function exeBusy() {
+  const st = psJson(`
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -TypeDefinition '
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+public static class EmojiE2EWhoLocks {
+  [StructLayout(LayoutKind.Sequential)] struct RM_UNIQUE_PROCESS { public int dwProcessId; public System.Runtime.InteropServices.ComTypes.FILETIME ProcessStartTime; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct RM_PROCESS_INFO {
+    public RM_UNIQUE_PROCESS Process;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string strAppName;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string strServiceShortName;
+    public int ApplicationType; public uint AppStatus; public uint TSSessionId;
+    [MarshalAs(UnmanagedType.Bool)] public bool bRestartable;
+  }
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmStartSession(out uint handle, int flags, string key);
+  [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)] static extern int RmRegisterResources(uint handle, uint nFiles, string[] files, uint nApps, [In] RM_UNIQUE_PROCESS[] apps, uint nServices, string[] services);
+  [DllImport("rstrtmgr.dll")] static extern int RmGetList(uint handle, out uint needed, ref uint count, [In, Out] RM_PROCESS_INFO[] apps, ref uint reasons);
+  [DllImport("rstrtmgr.dll")] static extern int RmEndSession(uint handle);
+  public static string Find(string path) {
+    uint handle;
+    if (RmStartSession(out handle, 0, Guid.NewGuid().ToString()) != 0) return "";
+    try {
+      if (RmRegisterResources(handle, 1, new[] { path }, 0, null, 0, null) != 0) return "";
+      uint needed = 0, count = 0, reasons = 0;
+      if (RmGetList(handle, out needed, ref count, null, ref reasons) == 0 || needed == 0) return "";
+      var infos = new RM_PROCESS_INFO[needed];
+      count = needed;
+      if (RmGetList(handle, out needed, ref count, infos, ref reasons) != 0) return "";
+      var names = new List<string>();
+      for (int i = 0; i < count; i++) {
+        string n = infos[i].strAppName;
+        try { n = Process.GetProcessById(infos[i].Process.dwProcessId).ProcessName + "(" + infos[i].Process.dwProcessId + ")"; } catch { }
+        names.Add(n);
+      }
+      return string.Join(", ", names);
+    } finally { RmEndSession(handle); }
+  }
+}'
+$exe = '${psq(exe)}'
+$err = ''
+try { $fs = [System.IO.File]::Open($exe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::Read); $fs.Close() } catch { $err = ('0x{0:X8}' -f $_.Exception.InnerException.HResult) }
+$holders = ''
+if ($err) { $holders = [EmojiE2EWhoLocks]::Find($exe) }
+$running = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith('${psq(installDir)}\\', 'CurrentCultureIgnoreCase') } | ForEach-Object { '{0}({1})' -f $_.Name, $_.ProcessId })
+@{ error = $err; holders = $holders; running = $running } | ConvertTo-Json -Compress
+`);
+  return st ? { error: String(st.error ?? ''), holders: String(st.holders ?? ''), running: Array.isArray(st.running) ? st.running : [] } : null;
+}
+
+function describeBusy(b) {
+  if (!b) return '没查成';
+  const file = b.error ? `主程序文件打不开（${b.error}），占着它的：${b.holders || '没认出来'}` : '主程序文件打得开';
+  return `${file}，从安装目录启动的进程：${b.running.join('、') || '没有'}`;
+}
+
+/** 起过的“占住主程序文件”的小进程（见 holdExe），脚本结束时统统关掉 */
+const holders = [];
+
+/**
+ * 另起一个小进程把主程序文件占住：只读地开着它、只许别人读——这样它就不能被写、被删，同一个盘上也挪不走，
+ * 杀毒软件扫描一个文件的时候差不多就是这样。它同时数着旧卸载程序试了几次（认命令行里的 _?=<安装目录>），
+ * 第五次试完的时刻记在 state.attemptsDoneAt。
+ * extraMs > 0：第五次试完之后再占 extraMs 毫秒，自己放开（时刻记在 state.releasedAt）；extraMs = 0：一直占着，直到 stop()。
+ * ready：占上了没有。
+ */
+function holdExe(extraMs) {
+  const script = `
+$ErrorActionPreference = 'SilentlyContinue'
+$exe = '${psq(exe)}'
+$marker = '_?=${psq(installDir)}'
+$extra = ${Number(extraMs) || 0}
+$fs = [System.IO.File]::Open($exe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+if ($null -eq $fs) { [Console]::Out.WriteLine('failed'); exit 1 }
+[Console]::Out.WriteLine('holding')
+$seen = @{}
+$done = $false
+while ($true) {
+  $now = @(Get-CimInstance Win32_Process -Filter "Name = 'old-uninstaller.exe'" | Where-Object { ([string]$_.CommandLine).Contains($marker) })
+  foreach ($p in $now) { $seen[([string]$p.ProcessId) + '@' + $p.CreationDate] = $true }
+  if (-not $done -and $seen.Count -ge 5 -and $now.Count -eq 0) {
+    $done = $true
+    [Console]::Out.WriteLine('attempts-done ' + $seen.Count)
+    if ($extra -gt 0) { break }
+  }
+  Start-Sleep -Milliseconds 150
+}
+Start-Sleep -Milliseconds $extra
+$fs.Close()
+[Console]::Out.WriteLine('released ' + $seen.Count)
+`;
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
+    stdio: ['ignore', 'pipe', 'ignore'],
+    windowsHide: true,
+  });
+  const state = { attempts: 0, attemptsDoneAt: 0, releasedAt: 0 };
+  let settle;
+  const ready = new Promise((resolve) => (settle = resolve));
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += String(d);
+    if (/^holding/m.test(buf)) settle(true);
+    if (/^failed/m.test(buf)) settle(false);
+    const done = /^attempts-done (\d+)/m.exec(buf);
+    if (done && !state.attemptsDoneAt) {
+      state.attemptsDoneAt = Date.now();
+      state.attempts = Number(done[1]);
+    }
+    const released = /^released (\d+)/m.exec(buf);
+    if (released && !state.releasedAt) {
+      state.releasedAt = Date.now();
+      state.attempts = Number(released[1]);
+    }
+  });
+  const exited = new Promise((resolve) => {
+    child.on('exit', resolve);
+    child.on('error', resolve);
+  });
+  void exited.then(() => settle(false));
+  const holder = { state, ready: Promise.race([ready, sleep(30000).then(() => false)]), exited, stop: () => child.kill() };
+  holders.push(holder);
+  return holder;
+}
+
+/**
+ * 等安装程序把新版打开。等的同时盯着资源管理器有没有弹“找不到快捷方式”的报错框：弹了就是没打开成，不用再等。
+ * 起来之后再看几秒，确认它不是一启动就退了。返回最后一次的状态，外加等了多少秒、关掉过哪些报错框
+ */
+async function waitForRelaunch(timeoutMs) {
+  const t0 = Date.now();
+  const closed = [];
+  for (;;) {
+    let st = relaunchState();
+    closed.push(...st.closed);
+    if (st.main) {
+      const pid = st.main.pid;
+      await sleep(3000);
+      st = relaunchState();
+      closed.push(...st.closed);
+      return { ...st, stayed: st.main?.pid === pid, closed, seconds: (Date.now() - t0) / 1000 };
+    }
+    if (closed.length > 0 || !st.shell || Date.now() - t0 > timeoutMs) return { ...st, stayed: false, closed, seconds: (Date.now() - t0) / 1000 };
+    await sleep(1000);
+  }
+}
+
 /** app.asar 最上面一层有哪些条目。asar 开头是一段 JSON 文件表：第 12～15 字节是它的长度，从第 16 字节开始 */
 function asarTopLevel(file) {
   const fd = openSync(file, 'r');
@@ -167,7 +396,7 @@ function buildInstaller(version, outDir) {
     `--config.extraMetadata.productName=${PRODUCT}`,
     '--config.extraMetadata.name=emoji-manager-e2e',
     `--config.extraMetadata.version=${version}`,
-    '--config.nsis.shortcutName=表情包管理器 E2E',
+    `--config.nsis.shortcutName=${SHORTCUT}`,
   ];
   console.log(`  打包 ${version} → ${outDir}`);
   execFileSync(process.execPath, cliArgs, { cwd: ROOT, stdio: ['ignore', 'ignore', 'inherit'], env: { ...process.env, EMOJI_BUNDLE_SEED: seedMode ? '1' : '0' } });
@@ -360,11 +589,23 @@ try {
     const links = linkCounts(filesBeforeUpgrade);
     check('升级刚装完：资料库里的表情文件成了独立的一份（升级没有牵连到它们）', links === '1', `链接数 ${links}`);
   }
-  // 安装程序装完会（经资源管理器 ShellExecute）拉起新版。自动化会话里没有资源管理器代为启动，这里只作提示、不算失败；
-  // 真实桌面上用户能看到应用自动打开。无论有没有自动拉起，都按下面手动启动一次核对升级结果。
-  const relaunched = await waitUntil(() => isRunning(), 30000, '新版自动启动').catch(() => false);
-  console.log(`  ${relaunched ? '✓ 新版自动重新启动了' : '· 这个会话里没有自动拉起（无资源管理器，属正常），手动启动核对'}`);
-  // launchInstalled 会先清场（关掉任何自动拉起的实例）再用调试端口启动
+  // 装完，安装程序请资源管理器把新版打开（--force-run；经资源管理器是为了让应用以普通用户的身份启动）。
+  // 打开的是主程序本身，不是开始菜单里的快捷方式（build/installer.nsh 的 customInstall）：这台开发机上资源管理器打不开
+  // 开始菜单里的快捷方式，以前这一步每次都没打开成，还在桌面上留下一个 “Windows 找不到文件 …E2E.lnk” 的报错框。
+  // 被打开的这个实例带不上环境变量，靠产品名认出自己是测试版（窗口在后台、不连服务器，见第 6 步），数据在 %APPDATA% 下它自己的目录里
+  const relaunch = await waitForRelaunch(seedMode ? 240000 : 90000);
+  if (!relaunch.shell) {
+    console.log('  · 没有在运行的资源管理器（没有桌面），“装完自动打开”这一步没法核对');
+  } else {
+    const args = relaunch.main ? relaunch.main.cmd.replace(/^"[^"]*"\s*/, '') : '';
+    check(
+      '装完自动把新版打开了（安装程序请资源管理器直接启动主程序）',
+      !!relaunch.main && relaunch.stayed && args.includes('--updated'),
+      relaunch.main ? `启动它的是 ${relaunch.main.parent || '一个已经退出的进程'}，参数 ${args || '（无）'}；等了 ${relaunch.seconds.toFixed(0)} 秒` : `等了 ${relaunch.seconds.toFixed(0)} 秒，没有起来`,
+    );
+  }
+  check('资源管理器没有弹出“找不到快捷方式”的报错框', relaunch.closed.length === 0, relaunch.closed.length > 0 ? `弹了 ${relaunch.closed.length} 个，已经关掉：${relaunch.closed[0]}` : '');
+  // launchInstalled 会先清场（关掉刚才自动打开的那个实例）再用调试端口启动
   cdp = await launchInstalled();
   check('升级后能正常启动', true);
   const gridSize = await cdp.eval('window.__emojiStore.getState().settings.gridSize');
@@ -412,20 +653,79 @@ try {
     unCode === 2 && exeVersion(exe) === oldVersion && existsSync(junkFile) && existsSync(path.join(installDir, 'resources', 'app.asar')) && uninstallEntryExists(),
     `退出码 ${unCode}；那个文件在安装目录里的路径 ${junkFile.length} 个字符，搬到 %TEMP%（${deepTemp.length} 个字符）下至少 ${deepTemp.length + 22 + path.relative(installDir, junkFile).length} 个字符`,
   );
-  // 再像应用内升级那样静默运行新版的安装程序（不带 --force-run：装完不自动打开应用）
+  // 再像应用内升级那样静默运行新版的安装程序（不带 --force-run：装完不自动打开应用）。
+  // 安装程序要是认定“旧版本还在运行”，就放弃这一次（静默安装时不弹任何东西，以 2 退出）：没成的话，把它看的那两样东西打出来
   watchProcess(newInstaller);
+  const busyBefore = exeBusy();
+  if (busyBefore?.error) console.log(`  · 新版的安装程序还没开始，${describeBusy(busyBefore)}`);
   const t2 = Date.now();
   const upCode = await Promise.race([run(newInstaller, ['--updated', '/S'], { env: deepEnv }), sleep(300000).then(() => 'timeout')]);
+  const upSeconds = ((Date.now() - t2) / 1000).toFixed(0);
+  const busyAfter = upCode === 0 ? null : exeBusy();
   if (upCode === 'timeout') killByPath(newInstaller);
-  check('新版的安装程序自己清掉旧文件、装上了新版，没有卡在报错框上', upCode === 0 && exeVersion(exe) === newVersion, `退出码 ${upCode}，版本 ${exeVersion(exe)}，用了 ${((Date.now() - t2) / 1000).toFixed(0)} 秒（含旧卸载程序的 5 次重试）`);
+  const upgraded = upCode === 0 && exeVersion(exe) === newVersion;
+  check(
+    '新版的安装程序自己清掉旧文件、装上了新版，没有卡在报错框上',
+    upgraded,
+    `退出码 ${upCode}，版本 ${exeVersion(exe)}，用了 ${upSeconds} 秒（含旧卸载程序的 5 次重试）${upgraded ? '' : `；开始前：${describeBusy(busyBefore)}；退出后：${describeBusy(busyAfter ?? exeBusy())}`}`,
+  );
   check('搬不动的那批文件清掉了，「程序和功能」里的卸载项还在', !existsSync(path.join(installDir, 'resources', 'app.asar.unpacked')) && uninstallEntryExists());
   cdp = await launchInstalled();
-  check('这样升上来的新版能正常启动，用户数据保留', (await cdp.eval('window.__emojiStore.getState().settings.gridSize')) === 'small');
+  check('这样升上来的新版能正常启动，用户数据保留', exeVersion(exe) === newVersion && (await cdp.eval('window.__emojiStore.getState().settings.gridSize')) === 'small', `版本 ${exeVersion(exe)}`);
   if (seedMode) {
     // 清旧文件时把安装目录里自带的那份表情也删了：资料库里和它们共用存储的文件不能受牵连
     const st = await bundledState(cdp);
     check(`这样升上来之后 ${seedLock.stickers} 张都还在，文件内容完好`, st.n === seedLock.stickers && st.all === seedLock.stickers && filesIntact(st.files), `${st.all} 张，链接数 ${linkCounts(st.files)}`);
   }
+  await quitApp(cdp);
+
+  // 5b. 卸不掉的另一种原因：主程序文件正被别的程序占着（杀毒软件扫描它的时候差不多就是这样），旧卸载程序挪不动它，五次都失败。
+  //     新安装程序接手时要先确认主程序文件腾出来了：打不开就隔半秒再试，最多等 10 秒。
+  //     - 一直被占着 → 放弃这一次：以 2 退出，什么都不弹，旧版本原样留着（硬清的话主程序换不掉，会装出一个新旧文件混在一起的应用）；
+  //     - 占一会儿就放开 → 等到它放开，照样清掉旧文件、装上新版。
+  //     第一版的写法是“打不开一次就认定应用还在运行、弹框退出”，2026-12-02 一轮带表情包的测试里就在静默安装时弹了框
+  console.log('\n主程序文件被别的程序占着时…');
+  await settleKilled();
+  const backCode2 = await run(oldInstaller, ['/S', '/currentuser', `/D=${installDir}`]);
+  check('再把旧版装回去', backCode2 === 0 && exeVersion(exe) === oldVersion, `退出码 ${backCode2}，版本 ${exeVersion(exe)}`);
+  const asarFile = path.join(installDir, 'resources', 'app.asar');
+  // 安装程序的 %TEMP% 要和安装目录在同一个盘上（大多数人的电脑上都是）：旧卸载程序是把文件“挪”到 %TEMP% 下面去的，
+  // 同一个盘上挪一个被占着的文件挪不动；不在一个盘上，挪 = 复制 + 删除，删不掉也算挪成了（文件留在原处），就走不到这段处理
+  const nearTemp = path.join(work, 'tmp');
+  mkdirSync(nearTemp, { recursive: true });
+  const nearEnv = { ...process.env, TEMP: nearTemp, TMP: nearTemp };
+
+  let holder = holdExe(0);
+  if (!(await holder.ready)) throw new Error('没能把主程序文件占住');
+  const stuckCode = await Promise.race([run(newInstaller, ['--updated', '/S'], { env: nearEnv }), sleep(300000).then(() => 'timeout')]);
+  const stuckEnd = Date.now();
+  if (stuckCode === 'timeout') killByPath(newInstaller);
+  const stuckWaited = holder.state.attemptsDoneAt ? (stuckEnd - holder.state.attemptsDoneAt) / 1000 : -1;
+  holder.stop();
+  await holder.exited;
+  check(
+    '一直被占着：安装程序放弃这一次（以 2 退出），旧版本原样留着',
+    stuckCode === 2 && exeVersion(exe) === oldVersion && existsSync(asarFile) && uninstallEntryExists(),
+    `退出码 ${stuckCode}，版本 ${exeVersion(exe)}，旧卸载程序试了 ${holder.state.attempts} 次`,
+  );
+  // 20 次、每次隔半秒，前面还有模板自己等的 1 秒：从旧卸载程序第五次试完算起，大约 10 秒半
+  check('它不是一打不开就放弃的：先等了 10 秒左右', stuckWaited >= 8 && stuckWaited <= 30, `旧卸载程序第五次试完之后 ${stuckWaited.toFixed(1)} 秒，安装程序才退出`);
+
+  // 这一回占到旧卸载程序第五次试完之后再过 4 秒才放开：安装程序那时候已经在隔半秒一试了
+  holder = holdExe(4000);
+  if (!(await holder.ready)) throw new Error('没能把主程序文件占住');
+  const waitedCode = await Promise.race([run(newInstaller, ['--updated', '/S'], { env: nearEnv }), sleep(300000).then(() => 'timeout')]);
+  const waitedEnd = Date.now();
+  if (waitedCode === 'timeout') killByPath(newInstaller);
+  holder.stop();
+  await holder.exited;
+  check(
+    '占了一会儿就放开：安装程序等到它放开，照样清掉旧文件、装上了新版',
+    waitedCode === 0 && exeVersion(exe) === newVersion && holder.state.releasedAt > 0 && holder.state.releasedAt < waitedEnd,
+    `退出码 ${waitedCode}，版本 ${exeVersion(exe)}，旧卸载程序试了 ${holder.state.attempts} 次${holder.state.releasedAt ? `，放开之后 ${((waitedEnd - holder.state.releasedAt) / 1000).toFixed(0)} 秒装完` : '，占着它的进程没有放开过'}`,
+  );
+  cdp = await launchInstalled();
+  check('等出来的这一版能正常启动，用户数据保留', exeVersion(exe) === newVersion && (await cdp.eval('window.__emojiStore.getState().settings.gridSize')) === 'small', `版本 ${exeVersion(exe)}`);
   await quitApp(cdp);
 
   // 6. 安装程序自动拉起新版时带不上环境变量，测试版得靠名字认出自己。这个会话里不一定有自动拉起，所以专门核对一次：
@@ -446,6 +746,7 @@ try {
   console.error('\n测试中断：', e.message);
 } finally {
   feedServer?.close();
+  for (const h of holders) h.stop();
   killAll();
   // 7. 静默卸载临时安装，清理测试版的数据目录、更新缓存，恢复协议登记
   const uninstaller = path.join(installDir, `Uninstall ${PRODUCT}.exe`);
@@ -458,6 +759,9 @@ try {
   rmSync(APPDATA_DIR, { recursive: true, force: true });
   rmSync(CACHE_DIR, { recursive: true, force: true });
   restoreProtocolHandler(protocolBefore);
+  // 兜底：测试中途断掉时，可能有还没来得及看的“找不到快捷方式”的报错框，别把它留在桌面上
+  const leftBoxes = relaunchState().closed;
+  if (leftBoxes.length > 0) check('结束时桌面上没有留下“找不到快捷方式”的报错框', false, `有 ${leftBoxes.length} 个，已经关掉：${leftBoxes[0]}`);
   check('卸载后「程序和功能」里没有测试版残留', !uninstallEntryExists());
   check('协议处理程序已恢复', readProtocolHandler() === protocolBefore, readProtocolHandler());
 }

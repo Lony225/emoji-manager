@@ -151,7 +151,7 @@ export function checkStayedInBackground() {
   const watched = changes.length > 0 ? (changes[changes.length - 1].until - changes[0].at) / 1000 : 0;
   const detail =
     hits.length > 0
-      ? hits.map((h) => `进程 ${h.pid} 跑到了前台（约 ${((h.until - h.at) / 1000).toFixed(1)} 秒）`).join('；')
+      ? hits.map((h) => `进程 ${h.pid}（${h.file ? path.basename(h.file) : '认不出是哪个程序'}）跑到了前台（约 ${((h.until - h.at) / 1000).toFixed(1)} 秒）`).join('；')
       : `盯了 ${watched.toFixed(0)} 秒，看了 ${samples} 次`;
   check('测试的窗口全程在后台：没有跑到前台、没有抢走键盘焦点', hits.length === 0, detail);
 }
