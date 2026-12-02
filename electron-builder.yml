@@ -9,6 +9,12 @@ files:
   - dist-electron/**
   - '!dist-electron/meme-native/**'
   - package.json
+  # 桌面包里不带 node_modules：页面由 vite、主进程由 esbuild 各自打成了独立的文件，运行时一个依赖都不读。
+  # electron-builder 默认会把 dependencies 里的包（Capacitor、react 等，安卓版和页面构建才用得上）整个放进 asar；
+  # 本机打过安卓包之后，node_modules/@capacitor/*/android/build 里还留着 Gradle 的构建产物（几千个文件、路径两百多个字符），
+  # 也会跟着进 resources/app.asar.unpacked。装了这种包的机器升级时，旧版的卸载程序要先把安装目录搬到 %TEMP% 下，
+  # 路径一超过 260 个字符就搬不动，升级报 “Failed to uninstall old application files”（2026-12-02 本机 1.5.0 自测包 → 1.6.3）
+  - '!node_modules/**'
 # 模板表情的原生库：按目标平台只带一份，放在 resources/meme/（asar 之外）。
 # @memecrafters/meme-generator 放在 devDependencies：只在构建时用来取各平台的 .node；
 # 若放进 dependencies，macOS 上的 electron-builder 会把 5 个平台的原生包一起塞进 asar.unpacked（多出约 150 MB）。

@@ -10,8 +10,11 @@
 // 测试版认得出自己（产品名 / 可执行文件名带 E2E）：窗口放在屏幕之外不抢焦点，不连线上的默认表情包服务器，
 // 启动后不自动去 GitHub 检查更新，也不把自己登记成 emojimanager:// 的处理程序；脚本仍会把原来的登记值存下来、结束时核对并恢复。
 // 安装 / 卸载都是静默的，期间请不要手动打开测试版应用。
+//
+// 正常升级核对完之后还有一段“旧版卸不掉时也能升级”：把旧版装回去，往安装目录里放一个路径很深的文件，再把 %TEMP% 指到一个很深的目录，
+// 让旧版的卸载程序搬不动它（2026-12-02 本机的 1.5.0 自测包升 1.6.3 就是这样卡住的），核对新安装程序会自己清掉旧文件接着装（build/installer.nsh）。
 import { spawn, execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSampleServer } from './serve-samples.mjs';
@@ -102,6 +105,50 @@ function killAll() {
   } catch {
     /* 没在运行 */
   }
+}
+
+/** 按可执行文件路径关掉进程（卡在报错框上的安装程序） */
+function killByPath(file) {
+  try {
+    ps(`Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '${psq(file)}' } | Stop-Process -Force -ErrorAction SilentlyContinue`);
+  } catch {
+    /* 没在运行 */
+  }
+}
+
+/** app.asar 最上面一层有哪些条目。asar 开头是一段 JSON 文件表：第 12～15 字节是它的长度，从第 16 字节开始 */
+function asarTopLevel(file) {
+  const fd = openSync(file, 'r');
+  try {
+    const head = Buffer.alloc(16);
+    readSync(fd, head, 0, 16, 0);
+    const json = Buffer.alloc(head.readUInt32LE(12));
+    readSync(fd, json, 0, json.length, 16);
+    return Object.keys(JSON.parse(json.toString('utf8')).files);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** 目录里相对路径最长的那个文件（相对 dir） */
+function longestRelPath(dir) {
+  let longest = '';
+  const walk = (d) => {
+    for (const e of readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (path.relative(dir, p).length > longest.length) longest = path.relative(dir, p);
+    }
+  };
+  walk(dir);
+  return longest;
+}
+
+/** 一个相对路径至少有 total 个字符的文件名，样子照着混进过自测包的安卓构建产物 */
+function junkRelPath(total) {
+  let rel = path.join('resources', 'app.asar.unpacked', 'node_modules', '@capacitor', 'android', 'capacitor', 'build', 'intermediates');
+  while (rel.length + 30 < total) rel = path.join(rel, 'compileReleaseJavaWithJavac');
+  return path.join(rel, `${'J'.repeat(Math.max(total - rel.length - 7, 6))}.class`);
 }
 
 /** 打一个测试安装包：标识都带 E2E，输出到 outDir；返回安装包路径 */
@@ -262,6 +309,14 @@ try {
   check('旧版装好了', v0 === oldVersion, `安装目录里的版本 ${v0}`);
   check('「程序和功能」里有测试版的卸载项', uninstallEntryExists());
   check('安装程序把自己存进了更新缓存目录（增量下载用）', existsSync(path.join(CACHE_DIR, 'installer.exe')));
+  // 页面和主进程都各自打成了独立的文件，运行时不读 node_modules；带着它不光白占地方，本机打过安卓包之后
+  // node_modules/@capacitor 里还留着几千个路径两百多字符的构建产物，会一起进 resources/app.asar.unpacked
+  const asarTop = asarTopLevel(path.join(installDir, 'resources', 'app.asar'));
+  check('安装包里不带 node_modules', !asarTop.includes('node_modules') && !existsSync(path.join(installDir, 'resources', 'app.asar.unpacked')), `app.asar 里是：${asarTop.join('、')}`);
+  // 升级时旧版的卸载程序要把安装目录里的每个文件搬到 %TEMP%\nsXXXX.tmp\old-install\ 下面，搬过去超过 260 个字符就搬不动、升级失败。
+  // 那个前缀在用户名有 20 个字符时是 78 个字符，相对路径不超过 150 就稳妥
+  const longest = longestRelPath(installDir);
+  check('安装目录里没有路径很深的文件（相对路径不超过 150 个字符）', longest.length <= 150, `最长 ${longest.length} 个字符：${longest}`);
 
   // 3. 启动旧版，在应用里下载新版
   console.log('\n启动旧版并下载更新…');
@@ -329,7 +384,51 @@ try {
   check('新版启动后状态为空闲（没有待装的更新）', (await cdp.eval('window.emojiBridge.updateState().then(s => s.phase)')) === 'idle');
   await quitApp(cdp);
 
-  // 5. 安装程序自动拉起新版时带不上环境变量，测试版得靠名字认出自己。这个会话里不一定有自动拉起，所以专门核对一次：
+  // 5. 旧版的卸载程序卸不掉时，新安装程序自己清掉旧的程序文件接着装（build/installer.nsh）。
+  //    造出那种情况：旧版的安装目录里有一个路径很深的文件，%TEMP% 又指到一个很深的目录——旧卸载程序升级时要把每个文件搬到
+  //    %TEMP%\nsXXXX.tmp\old-install\ 下面，搬过去超过 260 个字符就搬不动，全部搬回原处、以 2 退出。
+  //    electron-builder 原来到这一步是连试 5 次、弹一个英文框就退出（静默安装也弹），升级卡死在那里
+  console.log('\n旧版卸不掉时也能升级…');
+  await settleKilled();
+  const backCode = await run(oldInstaller, ['/S', '/currentuser', `/D=${installDir}`]);
+  check('把旧版装回去（在新版上面再装旧版）', backCode === 0 && exeVersion(exe) === oldVersion, `退出码 ${backCode}，版本 ${exeVersion(exe)}`);
+  // 临时目录名是 ns + 一个字母 + 1～4 位十六进制 + .tmp（8～11 个字符），所以搬过去之后的路径是
+  // %TEMP%（tempLen 个字符）+ 22～25 个字符 + 相对路径。把 tempLen 卡在：安装包自己的文件都搬得过去（留 5 个字符的余量）
+  const tempLen = Math.min(259 - 25 - longestRelPath(installDir).length - 5, 130);
+  // ……而多出来的这个文件按最短的临时目录名算也搬不过去（同样多留 5 个字符）
+  const junkFile = path.join(installDir, junkRelPath(260 - 22 - tempLen + 5));
+  if (tempLen - work.length - 3 < 1 || junkFile.length > 250) throw new Error(`检出目录太深，造不出“旧版卸不掉”的场景（工作目录 ${work.length} 个字符）`);
+  const deepTemp = path.join(work, 't', 'x'.repeat(tempLen - work.length - 3));
+  mkdirSync(deepTemp, { recursive: true });
+  mkdirSync(path.dirname(junkFile), { recursive: true });
+  writeFileSync(junkFile, 'x');
+  const deepEnv = { ...process.env, TEMP: deepTemp, TMP: deepTemp };
+  // 先单独跑一遍旧版的卸载程序（参数和安装程序调它时一样），确认这个场景真的造出来了：它卸不掉，文件原样搬回
+  const uninstallerCopy = path.join(work, 'old-uninstaller.exe');
+  copyFileSync(path.join(installDir, `Uninstall ${PRODUCT}.exe`), uninstallerCopy);
+  const unCode = await run(uninstallerCopy, ['/S', '/KEEP_APP_DATA', '/currentuser', '--keep-shortcuts', '--updated', `_?=${installDir}`], { env: deepEnv });
+  check(
+    '旧版自己的卸载程序搬不动那个文件：以 2 退出，安装目录原样搬回',
+    unCode === 2 && exeVersion(exe) === oldVersion && existsSync(junkFile) && existsSync(path.join(installDir, 'resources', 'app.asar')) && uninstallEntryExists(),
+    `退出码 ${unCode}；那个文件在安装目录里的路径 ${junkFile.length} 个字符，搬到 %TEMP%（${deepTemp.length} 个字符）下至少 ${deepTemp.length + 22 + path.relative(installDir, junkFile).length} 个字符`,
+  );
+  // 再像应用内升级那样静默运行新版的安装程序（不带 --force-run：装完不自动打开应用）
+  watchProcess(newInstaller);
+  const t2 = Date.now();
+  const upCode = await Promise.race([run(newInstaller, ['--updated', '/S'], { env: deepEnv }), sleep(300000).then(() => 'timeout')]);
+  if (upCode === 'timeout') killByPath(newInstaller);
+  check('新版的安装程序自己清掉旧文件、装上了新版，没有卡在报错框上', upCode === 0 && exeVersion(exe) === newVersion, `退出码 ${upCode}，版本 ${exeVersion(exe)}，用了 ${((Date.now() - t2) / 1000).toFixed(0)} 秒（含旧卸载程序的 5 次重试）`);
+  check('搬不动的那批文件清掉了，「程序和功能」里的卸载项还在', !existsSync(path.join(installDir, 'resources', 'app.asar.unpacked')) && uninstallEntryExists());
+  cdp = await launchInstalled();
+  check('这样升上来的新版能正常启动，用户数据保留', (await cdp.eval('window.__emojiStore.getState().settings.gridSize')) === 'small');
+  if (seedMode) {
+    // 清旧文件时把安装目录里自带的那份表情也删了：资料库里和它们共用存储的文件不能受牵连
+    const st = await bundledState(cdp);
+    check(`这样升上来之后 ${seedLock.stickers} 张都还在，文件内容完好`, st.n === seedLock.stickers && st.all === seedLock.stickers && filesIntact(st.files), `${st.all} 张，链接数 ${linkCounts(st.files)}`);
+  }
+  await quitApp(cdp);
+
+  // 6. 安装程序自动拉起新版时带不上环境变量，测试版得靠名字认出自己。这个会话里不一定有自动拉起，所以专门核对一次：
   //    不带那两个环境变量、隐藏启动（--hidden 不打开主窗口，万一没认出来也不会弹到面前），看窗口的位置、默认表情包的源，
   //    以及页面知不知道自己是自动测试启动的（知道就不做启动后的自动联网检查更新，见 src/App.tsx）
   console.log('\n测试版认得出自己…');
@@ -348,7 +447,7 @@ try {
 } finally {
   feedServer?.close();
   killAll();
-  // 5. 静默卸载临时安装，清理测试版的数据目录、更新缓存，恢复协议登记
+  // 7. 静默卸载临时安装，清理测试版的数据目录、更新缓存，恢复协议登记
   const uninstaller = path.join(installDir, `Uninstall ${PRODUCT}.exe`);
   if (existsSync(uninstaller)) {
     console.log('\n卸载临时安装…');
