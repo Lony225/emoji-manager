@@ -4,6 +4,7 @@ import type {
   DownloadResult,
   FetchBytesResult,
   FetchTextResult,
+  FloatDragEvent,
   LanConfig,
   LanDevice,
   LanIncoming,
@@ -15,6 +16,9 @@ import type {
   MemeResult,
   MemeStatus,
   MemeTemplate,
+  QqLocation,
+  QqScanRequest,
+  RelayImport,
   RelinkResult,
   SiteRequest,
   SiteResult,
@@ -24,6 +28,7 @@ import type {
   UsageMap,
   WindowRole,
 } from '../src/platform/types';
+import type { QqImage } from '../src/core/qq';
 
 /** 主进程列出的文件夹内容（只有元信息，字节另行按需读取） */
 export interface PickedFolderEntry {
@@ -76,7 +81,7 @@ export interface EmojiBridge {
   copyFileBytes(name: string, bytes: Uint8Array): Promise<void>;
   saveFile(suggestedName: string, bytes: Uint8Array): Promise<{ saved: boolean; path?: string }>;
   pickFolders(): Promise<PickedFoldersResult | null>;
-  /** 读取 pickFolders 列出过的文件 */
+  /** 读取列出过的文件（pickFolders、浮窗交来的文件夹） */
   readPicked(token: string, path: string): Promise<Uint8Array>;
   revealInFolder(rel: string): Promise<void>;
   openExternal(url: string): Promise<void>;
@@ -103,10 +108,25 @@ export interface EmojiBridge {
   quit(): Promise<void>;
   /** 把窗口底色设成与界面主题一致，避免深色模式下边缘露出浅色 */
   setWindowBackground(color: string): Promise<void>;
+
+  // —— 往浮窗里拖图片：浮窗是只读的，交给主窗口的页面导入 ——
+  importViaMain(req: RelayImport): Promise<unknown>;
+  onImportRequest(cb: (req: RelayImport) => Promise<unknown>): void;
+  /** 只收拖进来的 File：路径由 preload 从它身上取，页面没法给一个任意的路径让主进程去列 */
+  foldersToMain(dirs: File[]): Promise<void>;
+  onFoldersReceived(cb: (r: PickedFoldersResult) => void): void;
+  floatDrag(ev: FloatDragEvent): void;
+
   /** 有新的 emojimanager:// 链接等待处理 */
   onDeepLink(cb: () => void): void;
   /** 取走待处理的协议链接（没有则 null） */
   takePendingDeepLink(): Promise<string | null>;
+
+  // —— 从 QQ 收到的图片里挑（Windows）——
+  qqLocate(dir?: string): Promise<QqLocation | null>;
+  qqPickDir(current?: string): Promise<string | null>;
+  qqScan(req: QqScanRequest): Promise<QqImage[]>;
+  qqRelease(): Promise<void>;
 
   // —— 模板表情（meme-generator，在主进程的工具进程里运行）——
   memeStatus(): Promise<MemeStatus>;

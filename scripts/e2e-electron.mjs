@@ -1209,10 +1209,11 @@ async function main() {
     check('第二次正常退出', code2 === 0, `退出码 ${code2}`);
     const allLogs = proc.logs.join('');
     check('托盘图标已加载', !allLogs.includes('托盘图标缺失'));
-    // 更新弹窗探测加速站时某个站超时，Electron 会把 handler 抛的错记进日志：那是网络状况，不算主进程出错
+    // 更新弹窗探测加速站时某个站超时、连不上，Electron 会把 handler 抛的错记进日志：那是网络状况，不算主进程出错
+    // （这几句是主进程的 netError 翻译出来的；连本机的示例服务器要是出了这种错，前面订阅、更新那几项自己就过不了）
     const errorLines = allLogs
       .split('\n')
-      .filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l) && !/'net:fetchText': Error: 请求超时/.test(l));
+      .filter((l) => /\b(Error|Uncaught|TypeError)\b/.test(l) && !/DevTools/.test(l) && !/'net:fetchText': Error: (请求超时|无法连接到服务器|域名无法解析|服务器证书无效)/.test(l));
     check('主进程没有报错', errorLines.length === 0, errorLines.slice(0, 2).join(' | '));
     // 这一次启动里测试打开过更新对话框（它会去拉加速站名单、探测各站），但“查最新版本”只有启动后的自动检查和设置里的按钮会做
     check('第二次启动也没有联网去查最新版本', updateChecks(proc.logs).length === 0, updateChecks(proc.logs).join(' | '));

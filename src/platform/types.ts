@@ -1,3 +1,5 @@
+import type { QqImage, QqSource } from '../core/qq';
+
 export interface PickedFile {
   name: string;
   bytes: Uint8Array;
@@ -212,6 +214,8 @@ export interface PlatformCapabilities {
   installUpdates: boolean;
   /** 管理员把本机的表情“上传同步”到表情包网站（桌面端；需要能带令牌发请求、上传资料目录里的文件） */
   sitePublish: boolean;
+  /** 从 QQ 的目录里按日期挑收到的图片（Windows） */
+  qqPictures: boolean;
 }
 
 // ---------------------------------------------------------------- 表情包网站的管理接口（上传同步）
@@ -275,6 +279,55 @@ export interface UpdateDownloadRequest {
   via?: string;
   /** GitHub API 给出的安装包 SHA-256（十六进制），有的话下载完再核对一次 */
   sha256?: string;
+}
+
+// ---------------------------------------------------------------- 往浮窗里拖图片
+
+/** 浮窗交给主窗口导入的一个文件（字段含义同 store 的 ImportFile） */
+export interface RelayFile {
+  name: string;
+  bytes: Uint8Array;
+  displayName?: string;
+  tags?: string[];
+  categoryId?: string | null;
+}
+
+/** 浮窗自己不写资料，拖进来的东西交给主窗口的页面导入：图片，或者一个 zip 表情包 */
+export type RelayImport =
+  | { kind: 'files'; files: RelayFile[]; categoryId: string | null }
+  | { kind: 'package'; bytes: Uint8Array };
+
+/** 没固定的浮窗焦点不在身上时什么时候收起来，由主进程看着这几件事决定：失去焦点、有东西拖进来、又拖走了、添加完了 */
+export type FloatDragEvent = 'blur' | 'enter' | 'leave' | 'done';
+
+// ---------------------------------------------------------------- 从 QQ 收到的图片里挑
+
+/** QQ 资料目录里的一个账号 */
+export interface QqAccount {
+  /** QQ 号（目录名） */
+  id: string;
+  /** 它放图片的目录，扫描时用它指明是哪个账号 */
+  dir: string;
+  /** 最近一次存进图片大约是什么时候（毫秒，0 = 没有图片） */
+  lastUsed: number;
+}
+
+export interface QqLocation {
+  /** 装着各个账号的目录（一般叫 Tencent Files） */
+  root: string;
+  /** 最近在用的排前面 */
+  accounts: QqAccount[];
+  /** 给的目录在某个账号里面时，是哪个账号 */
+  picked?: string;
+}
+
+export interface QqScanRequest {
+  /** 哪个账号（QqAccount.dir） */
+  dir: string;
+  source: QqSource;
+  /** 时间范围（毫秒）：从 from（含）到 to（不含，不给就是到现在） */
+  from: number;
+  to?: number;
 }
 
 /**
@@ -399,6 +452,30 @@ export interface Platform {
   setLaunchAtLogin(on: boolean): Promise<void>;
   /** 窗口底色跟随界面主题（桌面端），避免深色模式下窗口边缘露白 */
   setWindowBackground(color: string): Promise<void>;
+
+  // —— 往浮窗里拖图片（桌面端；只有浮窗和主窗口之间用）——
+  /** 浮窗：请主窗口的页面导入，等它写完盘；返回主窗口那边 importFiles / importPackage 的结果。主窗口没开着就在后台建一个 */
+  importViaMain(req: RelayImport): Promise<unknown>;
+  /** 主窗口：处理浮窗交来的导入。资料加载完再注册，注册之前来的请求会等着 */
+  onImportRequest(cb: (req: RelayImport) => Promise<unknown>): void;
+  /** 浮窗：把拖进来的文件夹交给主窗口，在那边选怎么建分类（浮窗里没有对话框） */
+  foldersToMain(dirs: File[]): Promise<void>;
+  /** 主窗口：收到浮窗交来的文件夹 */
+  onFoldersReceived(cb: (picked: PickedFolders) => void): void;
+  /** 浮窗：失去焦点、有东西拖进来 / 拖走、添加完了，告诉主进程（固定时不用告诉） */
+  floatDrag(ev: FloatDragEvent): void;
+
+  // —— 从 QQ 收到的图片里挑（Windows；先看 capabilities.qqPictures）。只读，不动 QQ 的文件 ——
+  /** 认 QQ 的资料目录：不给 dir 就自动找，找不到返回 null；给了但认不出来就报错，说明原因 */
+  qqLocate(dir?: string): Promise<QqLocation | null>;
+  /** 让用户选目录；取消返回 null */
+  qqPickDir(current?: string): Promise<string | null>;
+  /** 列出一个账号在一段时间里存下的某种图，新的在前 */
+  qqScan(req: QqScanRequest): Promise<QqImage[]>;
+  /** 扫描时列出来的一张图的地址：可以放进 <img src>，也可以 fetch 它的内容 */
+  qqPictureUrl(id: string): string;
+  /** 用完了：列过的图不用再记着，之前的地址跟着失效 */
+  qqRelease(): Promise<void>;
 
   // —— 模板表情（meme-generator，桌面端）——
   memeStatus(): Promise<MemeStatus>;

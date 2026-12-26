@@ -27,6 +27,8 @@
     "serve:samples": "node scripts/serve-samples.mjs",
     "e2e:electron": "node scripts/e2e-electron.mjs",
     "e2e:pack": "node scripts/e2e-default-pack.mjs",
+    "e2e:float": "node scripts/e2e-float-drop.mjs",
+    "e2e:qq": "node scripts/e2e-qq.mjs",
     "e2e:update": "node scripts/e2e-update-install.mjs",
     "release:notes": "node scripts/release-notes.mjs"
   },

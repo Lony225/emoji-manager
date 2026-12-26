@@ -1340,3 +1340,233 @@ kbd {
   background: var(--danger);
   box-shadow: 0 0 0 2px var(--bg);
 }
+
+/* ---- 从 QQ 收到的图片里挑 ---- */
+.dialog.qq {
+  max-width: 1080px;
+  height: calc(100vh - 40px);
+}
+
+.dialog.qq .body {
+  padding: 12px 0 0;
+  gap: 0;
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+}
+
+.qq-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 18px 10px;
+  flex: none;
+}
+
+.qq-bar .label {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.qq-bar .input {
+  flex: 1;
+  min-width: 120px;
+  height: 32px;
+}
+
+.qq-bar .select {
+  flex: none;
+  height: 32px;
+}
+
+.qq-bar .spacer {
+  flex: 1;
+}
+
+.qq-error {
+  flex: none;
+  margin: 0 18px 10px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12.5px;
+}
+
+/* 滚动条一直占着位置：图片多到出现滚动条时，一行的个数不会跟着变 */
+.qq-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: scroll;
+  padding: 0 8px 18px 18px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  outline: none;
+}
+
+.qq-grid {
+  position: relative;
+}
+
+.qq-day {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+/* 滚动时这天的标题贴在顶上，看得到现在是哪天 */
+.qq-day-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--bg);
+}
+
+.qq-item {
+  position: absolute;
+  padding: 5px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: var(--tile);
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.qq-item:hover {
+  border-color: var(--line-strong);
+  box-shadow: var(--shadow-sm);
+}
+
+.qq-item.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.qq-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  pointer-events: none;
+}
+
+.qq-item.owned:not(.selected) img {
+  opacity: 0.4;
+}
+
+.qq-item .ph {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.qq-item .check {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 2px solid var(--ink-3);
+  background: var(--tile);
+  color: var(--accent-ink);
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.qq-item:hover .check,
+.qq-item.selected .check,
+.qq-scroll.selecting .check {
+  opacity: 1;
+}
+
+.qq-item.selected .check {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.qq-item .tags {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  display: flex;
+  gap: 3px;
+}
+
+.qq-item .tags i {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.58);
+  color: #fff;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 15px;
+}
+
+.qq-item .tags i.have {
+  background: var(--success);
+}
+
+.qq-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 18px 0 4px;
+}
+
+.qq-empty {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  text-align: center;
+  border-top: 1px solid var(--line);
+}
+
+.qq-empty .hint {
+  max-width: 46em;
+}
+
+/* 这个对话框占满整个窗口：提示条放到底下那一栏的上面，别挡住“已选几张”和“放到哪” */
+body:has(.dialog.qq) .toasts {
+  bottom: 92px;
+}
+
+.dialog.qq footer {
+  align-items: center;
+  padding: 12px 18px 14px;
+}
+
+.qq-picked,
+.qq-target {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.qq-target .select {
+  height: 32px;
+  max-width: 200px;
+}
+
+.dialog.qq footer .qq-new {
+  width: 150px;
+  height: 32px;
+}

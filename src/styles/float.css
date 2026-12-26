@@ -85,8 +85,11 @@
   padding: 2px 8px 8px;
 }
 
-.float-grid {
+/* 小窗口里格子要小，一眼能看到更多。选择器写成两个类：浮窗的宽度也落在手机的排版规则（mobile.css）里，得压过它，
+   不然会变成手机那样每行三个大格子 */
+.grid.float-grid {
   --cell: 68px;
+  grid-template-columns: repeat(auto-fill, minmax(var(--cell), 1fr));
   gap: 6px;
 }
 
@@ -138,6 +141,76 @@
 .float-foot kbd {
   font-size: 10px;
   padding: 0 4px;
+}
+
+/* ---- 拖着图片到了浮窗上：盖住整个浮窗（连提示条一起，免得挡住要瞄准的分类），上面说松开会怎样，下面列出分类 ---- */
+.float-drop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  -webkit-app-region: no-drag;
+}
+
+.float-drop-main {
+  flex: 1 0 96px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 12px;
+  border: 2px dashed var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.float-drop-main strong {
+  font-size: 18px;
+  line-height: 1.4;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.float-drop-cats {
+  flex: 0 1 auto;
+  max-height: 65%;
+  overflow-y: auto;
+}
+
+.float-drop-cats p {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.float-drop-cats .row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 6px;
+}
+
+.float-drop-cats .row + .row {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+/* 比平时的小标签大一圈，拖着东西好瞄准 */
+.float-drop-cats .chip {
+  height: 28px;
+  padding: 0 11px;
+}
+
+.float-drop-cats .chip.top {
+  font-weight: 600;
 }
 
 /* 快捷键录入按钮 */

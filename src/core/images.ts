@@ -97,7 +97,7 @@ export function fileStem(name: string): string {
 
 export async function sha256Hex(bytes: Uint8Array): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const buf = await crypto.subtle.digest('SHA-256', bytes as BufferSource);
+    const buf = await crypto.subtle.digest('SHA-256', bytes as Uint8Array<ArrayBuffer>);
     return Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
   }
   // 极少数环境没有 subtle，退化为简单散列（仅用于去重，不要求密码学强度）

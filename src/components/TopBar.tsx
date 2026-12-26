@@ -62,6 +62,9 @@ export function TopBar() {
         onSelect: () => void pickAndImportFolders(),
       });
     }
+    if (platform.capabilities.qqPictures) {
+      items.push({ label: '从 QQ 收到的图片里挑（按日期）…', icon: 'clock', onSelect: () => openDialog({ kind: 'qq' }) });
+    }
     items.push({ label: '导入表情包压缩包（zip）…', icon: 'inbox', onSelect: () => void pickAndImportPackage() });
     items.push({ label: app ? '粘贴剪贴板里的图片' : '粘贴剪贴板里的图片（Ctrl+V）', icon: 'paste', onSelect: () => void pasteFromClipboard() });
     openMenu({ x: r.left, y: r.bottom + 4, items });
@@ -132,7 +135,7 @@ export function TopBar() {
           {!packBusy && <span className="dot" />}
         </button>
       )}
-      <button className="btn" onClick={onImport} title="导入图片 / 文件夹 / zip，粘贴剪贴板" aria-label="导入">
+      <button className="btn" onClick={onImport} title={`导入图片 / 文件夹 / zip${platform.capabilities.qqPictures ? ' / QQ 收到的图片' : ''}，粘贴剪贴板`} aria-label="导入">
         <Icon name="image" /> {!narrow && '导入'}
       </button>
       <button className="btn make-btn" onClick={onMake} title="制作表情：给图片加文字，或用模板生成" aria-label="制作">

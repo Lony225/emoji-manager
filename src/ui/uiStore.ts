@@ -52,6 +52,8 @@ export type DialogState =
   | { kind: 'maker'; source: MakerSource }
   /** 用 meme-generator 的模板做表情；stickerId 预填第一张图 */
   | { kind: 'memeTemplates'; stickerId?: string }
+  /** 从 QQ 收到的图片里按日期挑 */
+  | { kind: 'qq' }
   /** 默认表情包：有什么更新、下载进度 */
   | { kind: 'defaultPack' }
   /** 管理员把本机的分类上传同步到服务器（成为所有人的默认表情包）；rootId 预选要上传的分类 */

@@ -21,6 +21,7 @@ export const backgroundEnv = () => ({ EMOJI_E2E_BACKGROUND: BACKGROUND ? '1' : '
  * 默认把“默认表情包”关掉（EMOJI_DEFAULT_SOURCE=none）：测试不去连真服务器，它的提示框也不会挡住别的用例；
  * 要测它的场景在 extraEnv 里给一个本地网站的地址。安装包自带的那份默认表情包也当作没带（EMOJI_DEFAULT_PACK_SEED=none，
  * 拿带着它的打包产物来跑测试时才有区别），要测它就在 extraEnv 里给一个放着测试内容的目录。
+ * QQ 的目录也当作没找到（EMOJI_QQ_DIR=none）：测试不去翻这台电脑上真的 QQ 目录，别人发来的图更不能出现在截图里。
  * 启动后的自动检查更新也不做：应用看到 EMOJI_E2E_BACKGROUND 就知道自己是自动测试启动的（electron/main.ts 的 E2E），
  * 不去 GitHub 查最新版本——否则构建的版本号比线上旧时，会在测试中途弹出“发现新版本”，把正开着的对话框顶掉。
  * 这时主进程还会把页面让它去取的地址各记一行“[联网] 地址”，在返回的 logs 里。
@@ -28,7 +29,7 @@ export const backgroundEnv = () => ({ EMOJI_E2E_BACKGROUND: BACKGROUND ? '1' : '
 export function launchApp(root, dataDir, extraEnv = {}, port = 9333) {
   const require = createRequire(import.meta.url);
   const electronPath = process.env.E2E_ELECTRON_BIN || require('electron');
-  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', EMOJI_DEFAULT_PACK_SEED: 'none', ...backgroundEnv(), ...extraEnv };
+  const env = { ...process.env, EMOJI_USER_DATA_DIR: dataDir, EMOJI_DEFAULT_SOURCE: 'none', EMOJI_DEFAULT_PACK_SEED: 'none', EMOJI_QQ_DIR: 'none', ...backgroundEnv(), ...extraEnv };
   delete env.VITE_DEV_SERVER_URL;
   delete env.ELECTRON_RUN_AS_NODE;
   // 窗口在屏幕之外（或被别的窗口整个挡住）时，Chromium 会把页面当成不可见、停止出帧，
@@ -222,6 +223,8 @@ export class Cdp {
     return new Cdp(ws);
   }
   send(method, params = {}) {
+    // 连接已经断了（应用退出了）：发出去也不会有回应，马上报错，不要一直等下去
+    if (this.ws.readyState !== WebSocket.OPEN) return Promise.reject(new Error('调试连接已关闭'));
     const id = ++this.seq;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });

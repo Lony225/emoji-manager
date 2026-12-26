@@ -10,9 +10,11 @@ interface ModalProps {
   footer?: ReactNode;
   wide?: boolean;
   className?: string;
+  /** 点到对话框外面时不关：里面有挑了一半的东西，误点一下就白挑了 */
+  stay?: boolean;
 }
 
-export function Modal({ title, onClose, children, footer, wide, className }: ModalProps) {
+export function Modal({ title, onClose, children, footer, wide, className, stay }: ModalProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -29,7 +31,7 @@ export function Modal({ title, onClose, children, footer, wide, className }: Mod
   }, [onClose]);
 
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div className="backdrop" onMouseDown={(e) => !stay && e.target === e.currentTarget && onClose()}>
       <div ref={ref} className={`dialog${wide ? ' wide' : ''}${className ? ` ${className}` : ''}`} role="dialog" aria-modal="true" aria-label={title}>
         <header>
           <h3>{title}</h3>

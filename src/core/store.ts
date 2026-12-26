@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { platform } from '../platform';
+import { batchBySize } from './batch';
 import { newId } from './ids';
 import { applyOps, type LibraryOp } from './ops';
 import {
@@ -32,6 +33,22 @@ export interface ImportResult {
   skipped: number;
   failed: number;
   errors: string[];
+  /** 这次给的图片对应的表情：新加的、移过去的，以及本来就有的，按给的顺序 */
+  ids: string[];
+}
+
+export function emptyImportResult(): ImportResult {
+  return { added: 0, moved: 0, skipped: 0, failed: 0, errors: [], ids: [] };
+}
+
+/** 把一批的结果加到总数里 */
+export function addImportResult(total: ImportResult, r: ImportResult): void {
+  total.added += r.added;
+  total.moved += r.moved;
+  total.skipped += r.skipped;
+  total.failed += r.failed;
+  total.errors.push(...r.errors);
+  total.ids.push(...r.ids);
 }
 
 export interface ImportFile {
@@ -373,6 +390,11 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     },
 
     async importPackage(bytes) {
+      if (platform.windowRole === 'float') {
+        const r = (await platform.importViaMain({ kind: 'package', bytes })) as PackageImportResult;
+        await get().reloadFromDisk();
+        return r;
+      }
       const pkg = readPackage(bytes);
       const files: ImportFile[] = [];
       let categoriesCreated = 0;
@@ -410,9 +432,10 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     },
 
     async importFiles(files, categoryId) {
+      if (platform.windowRole === 'float') return importThroughMain(files, categoryId);
       const byHash = new Map<string, string>();
       for (const s of get().stickers) if (s.hash && !byHash.has(s.hash)) byHash.set(s.hash, s.id);
-      const result: ImportResult = { added: 0, moved: 0, skipped: 0, failed: 0, errors: [] };
+      const result = emptyImportResult();
       for (const f of files) {
         try {
           const ext = extFromBytes(f.bytes) ?? extFromName(f.name);
@@ -425,6 +448,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
           const target = f.categoryId === undefined ? categoryId : f.categoryId;
           const existingId = byHash.get(hash);
           if (existingId) {
+            result.ids.push(existingId);
             // 同样的图片已经有了：指定了分类就把原来那个移过去（保留名字、标签、收藏），不重复添加
             const existing = get().stickers.find((s) => s.id === existingId);
             if (existing && target !== null && existing.categoryId !== target) {
@@ -456,6 +480,7 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
           byHash.set(hash, id);
           get().applyOps([{ op: 'addSticker', sticker }]);
           result.added++;
+          result.ids.push(id);
         } catch (e) {
           result.failed++;
           result.errors.push(`${f.name}：${errorMessage(e)}`);
@@ -691,6 +716,25 @@ export const useLibraryStore = create<LibraryState>()((set, get) => {
     },
   };
 });
+
+/** 浮窗是只读的：拖进来的图片交给主窗口的页面导入（一次太多就分几批传过去），回来之后重新读一遍资料 */
+async function importThroughMain(files: ImportFile[], categoryId: string | null): Promise<ImportResult> {
+  const total = emptyImportResult();
+  let sent = 0;
+  try {
+    for (const batch of batchBySize(files, 50, 32 * 1024 * 1024)) {
+      addImportResult(total, (await platform.importViaMain({ kind: 'files', files: batch, categoryId })) as ImportResult);
+      sent += batch.length;
+    }
+  } catch (e) {
+    // 一批都没成就如实报错；前面几批已经进去了，就把剩下的算成没导入
+    if (sent === 0) throw e;
+    total.failed += files.length - sent;
+    total.errors.push(errorMessage(e));
+  }
+  await useLibraryStore.getState().reloadFromDisk();
+  return total;
+}
 
 let loadPromise: Promise<void> | null = null;
 

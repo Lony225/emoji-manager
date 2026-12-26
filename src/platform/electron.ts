@@ -1,5 +1,5 @@
-import type { EmojiBridge } from '../../electron/bridge-types';
-import type { Platform } from './types';
+import type { EmojiBridge, PickedFoldersResult } from '../../electron/bridge-types';
+import type { PickedFolders, Platform } from './types';
 
 export function createElectronPlatform(bridge: EmojiBridge): Platform {
   return {
@@ -20,6 +20,7 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
       lanSync: true,
       installUpdates: bridge.installUpdates,
       sitePublish: true,
+      qqPictures: bridge.os === 'windows',
     },
     defaultPackSource: bridge.defaultPackSource,
     e2e: bridge.e2e,
@@ -52,14 +53,7 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
     saveFile: (name, bytes) => bridge.saveFile(name, bytes),
     async pickFolders() {
       const r = await bridge.pickFolders();
-      if (!r) return null;
-      return {
-        parentName: r.parentName,
-        folders: r.folders.map((f) => ({
-          name: f.name,
-          files: f.files.map((e) => ({ name: e.name, rel: e.rel, size: e.size, read: () => bridge.readPicked(r.token, e.path) })),
-        })),
-      };
+      return r && toPickedFolders(bridge, r);
     },
     async share() {
       throw new Error('桌面端不支持系统分享');
@@ -96,6 +90,18 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
     setLaunchAtLogin: (on) => bridge.setLaunchAtLogin(on),
     setWindowBackground: (color) => bridge.setWindowBackground(color),
 
+    importViaMain: (req) => bridge.importViaMain(req),
+    onImportRequest: (cb) => bridge.onImportRequest(cb),
+    foldersToMain: (dirs) => bridge.foldersToMain(dirs),
+    onFoldersReceived: (cb) => bridge.onFoldersReceived((r) => cb(toPickedFolders(bridge, r))),
+    floatDrag: (ev) => bridge.floatDrag(ev),
+
+    qqLocate: (dir) => bridge.qqLocate(dir),
+    qqPickDir: (current) => bridge.qqPickDir(current),
+    qqScan: (req) => bridge.qqScan(req),
+    qqPictureUrl: (id) => `sticker://qq/${id}`,
+    qqRelease: () => bridge.qqRelease(),
+
     memeStatus: () => bridge.memeStatus(),
     memeList: () => bridge.memeList(),
     memePreview: (key, options) => bridge.memePreview(key, options ?? {}),
@@ -118,6 +124,17 @@ export function createElectronPlatform(bridge: EmojiBridge): Platform {
     lanRequest: (target, token, path, body, timeoutMs) => bridge.lanRequest(target, token, path, body, timeoutMs),
     lanUpload: (target, token, path, rel) => bridge.lanUpload(target, token, path, rel),
     lanDownload: (target, token, path, rel) => bridge.lanDownload(target, token, path, rel),
+  };
+}
+
+/** 主进程列出来的文件夹：内容等用到了再读 */
+function toPickedFolders(bridge: EmojiBridge, r: PickedFoldersResult): PickedFolders {
+  return {
+    parentName: r.parentName,
+    folders: r.folders.map((f) => ({
+      name: f.name,
+      files: f.files.map((e) => ({ name: e.name, rel: e.rel, size: e.size, read: () => bridge.readPicked(r.token, e.path) })),
+    })),
   };
 }
 

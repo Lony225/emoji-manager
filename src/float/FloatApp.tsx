@@ -10,6 +10,8 @@ import { Icon } from '../ui/icons';
 import appMark from '../assets/app-mark.png';
 import { ContextMenu } from '../components/ContextMenu';
 import { Toasts } from '../components/Toasts';
+import { viewAfterDrop } from '../core/floatDrop';
+import { DropPanel, useFloatDrop } from './FloatDrop';
 
 const PIN_KEY = 'float.pinned';
 
@@ -100,7 +102,15 @@ export function FloatApp() {
   const [view, setView] = useState<View | null>(null);
   const [focus, setFocus] = useState(0);
   const [pinned, setPinned] = useState(loadPinned);
+  /**
+   * 刚拖了图进来：放进了哪个分类，以及为了让它看得见而临时换到的标签。
+   * 换标签、重新呼出浮窗就作废——用户平时停在哪个标签，下次呼出还在哪个
+   */
+  const [dropped, setDropped] = useState<{ categoryId: string | null; view: View | null } | null>(null);
+  /** 刚拖进来、还没滚到它那儿的表情 */
+  const [reveal, setReveal] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const shownAt = useRef(0);
   const pinnedRef = useRef(pinned);
@@ -117,7 +127,8 @@ export function FloatApp() {
   const cats = useMemo(() => topCategories(categories), [categories]);
 
   // 默认标签页：有最近使用看最近，否则看收藏，再否则看全部
-  const effectiveView: View = view ?? (hasRecent ? { kind: 'recent' } : hasFav ? { kind: 'favorites' } : { kind: 'all' });
+  const effectiveView: View = dropped?.view ?? view ?? (hasRecent ? { kind: 'recent' } : hasFav ? { kind: 'favorites' } : { kind: 'all' });
+  const activeKey = viewKey(effectiveView);
   const searching = query.trim() !== '';
   const list = useMemo(
     () =>
@@ -134,6 +145,41 @@ export function FloatApp() {
   useEffect(() => {
     setFocus((f) => Math.min(f, Math.max(0, list.length - 1)));
   }, [list.length]);
+
+  // 刚拖进来的那个：焦点框放上去（会滚到它那儿，回车就能复制）
+  useEffect(() => {
+    const at = reveal === null ? -1 : list.findIndex((s) => s.id === reveal);
+    if (at < 0) return;
+    setFocus(at);
+    setReveal(null);
+  }, [reveal, list]);
+
+  // 标签多得排不下时，让当前这个露出来
+  useEffect(() => {
+    tabsRef.current?.querySelector('.chip.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeKey]);
+
+  const openTab = (v: View) => {
+    setView(v);
+    setDropped(null);
+    setFocus(0);
+  };
+
+  const drag = useFloatDrop({
+    pinned,
+    opened: !searching && effectiveView.kind === 'category' ? effectiveView.id : null,
+    previous: dropped?.categoryId ?? null,
+    onDropped: (ids, target) => {
+      const now = useLibraryStore.getState();
+      const first = now.stickers.find((s) => s.id === ids[0]);
+      if (!first) return;
+      setQuery('');
+      setDropped({ categoryId: target, view: viewAfterDrop(now.categories, effectiveView, first.categoryId) ?? dropped?.view ?? null });
+      setReveal(first.id);
+    },
+  });
+  const draggingRef = useRef(false);
+  draggingRef.current = drag !== null;
 
   const hide = useCallback(() => void platform.hideFloat(), []);
 
@@ -156,6 +202,7 @@ export function FloatApp() {
     platform.onFloatShown(() => {
       shownAt.current = Date.now();
       setQuery('');
+      setDropped(null);
       setFocus(0);
       setTimeout(() => {
         inputRef.current?.focus();
@@ -164,17 +211,18 @@ export function FloatApp() {
     });
   }, []);
 
-  // 失去焦点就藏起来（固定时不藏；刚显示出来的瞬间忽略，避免抢焦点失败导致闪退）
+  // 失去焦点就藏起来（固定时不藏；刚显示出来的瞬间忽略，避免抢焦点失败导致闪退）。
+  // 不是当场就藏：可能正在别的窗口里按住一张图、要往这里拖，由主进程看着光标决定（见 electron/main.ts 的 lingerFloat）
   useEffect(() => {
     const onBlur = () => {
-      if (pinnedRef.current) return;
+      if (pinnedRef.current || draggingRef.current) return;
       if (Date.now() - shownAt.current < 500) return;
       if (useUiStore.getState().menu) return;
-      hide();
+      platform.floatDrag('blur');
     };
     window.addEventListener('blur', onBlur);
     return () => window.removeEventListener('blur', onBlur);
-  }, [hide]);
+  }, []);
 
   const togglePin = () => {
     const next = !pinned;
@@ -228,10 +276,9 @@ export function FloatApp() {
         // Tab 在标签页之间切换
         e.preventDefault();
         const tabs = tabList();
-        const idx = tabs.findIndex((t) => viewKey(t.view) === viewKey(effectiveView));
+        const idx = tabs.findIndex((t) => viewKey(t.view) === activeKey);
         const next = tabs[(idx + (e.shiftKey ? tabs.length - 1 : 1)) % tabs.length];
-        setView(next.view);
-        setFocus(0);
+        openTab(next.view);
         break;
       }
       default:
@@ -249,11 +296,11 @@ export function FloatApp() {
   if (!loaded) return <div className="load-screen">正在加载…</div>;
 
   let emptyText = '';
-  if (stickers.length === 0) emptyText = '还没有表情。打开主窗口导入图片。';
+  if (stickers.length === 0) emptyText = '还没有表情。把图片拖到这里就能添加，也可以打开主窗口导入。';
   else if (list.length === 0 && searching) emptyText = '没有匹配的表情';
   else if (list.length === 0 && effectiveView.kind === 'recent') emptyText = '复制过的表情会出现在这里';
   else if (list.length === 0 && effectiveView.kind === 'favorites') emptyText = '还没有收藏的表情';
-  else if (list.length === 0) emptyText = '这个分类是空的';
+  else if (list.length === 0) emptyText = '这个分类是空的，把图片拖进来就能添加';
 
   return (
     <div className="float">
@@ -297,9 +344,9 @@ export function FloatApp() {
         />
       </div>
 
-      <div className={`float-tabs${searching ? ' muted' : ''}`} role="tablist">
+      <div ref={tabsRef} className={`float-tabs${searching ? ' muted' : ''}`} role="tablist">
         {tabList().map((t) => {
-          const active = !searching && viewKey(t.view) === viewKey(effectiveView);
+          const active = !searching && viewKey(t.view) === activeKey;
           return (
             <button
               key={viewKey(t.view)}
@@ -308,8 +355,7 @@ export function FloatApp() {
               className={`chip${active ? ' active' : ''}`}
               onClick={() => {
                 setQuery('');
-                setView(t.view);
-                setFocus(0);
+                openTab(t.view);
                 inputRef.current?.focus();
               }}
             >
@@ -348,6 +394,7 @@ export function FloatApp() {
 
       <ContextMenu />
       <Toasts />
+      {drag && <DropPanel drag={drag} />}
     </div>
   );
 }

@@ -196,6 +196,7 @@ export function createCapacitorPlatform(): Platform {
       lanSync: true,
       installUpdates: false,
       sitePublish: false,
+      qqPictures: false,
     },
     init,
 
@@ -365,6 +366,27 @@ export function createCapacitorPlatform(): Platform {
       await SystemBars.setStyle({ style: dark ? SystemBarsStyle.Dark : SystemBarsStyle.Light }).catch(() => undefined);
       await Native.setBackground({ color }).catch(() => undefined);
     },
+
+    async importViaMain() {
+      throw new Error('安卓版没有浮窗');
+    },
+    onImportRequest() {},
+    async foldersToMain() {
+      throw new Error('安卓版没有浮窗');
+    },
+    onFoldersReceived() {},
+    floatDrag() {},
+    async qqLocate() {
+      return null;
+    },
+    async qqPickDir() {
+      return null;
+    },
+    async qqScan() {
+      throw new Error('安卓版看不到 QQ 的目录');
+    },
+    qqPictureUrl: () => '',
+    async qqRelease() {},
 
     async memeStatus() {
       return { available: false, version: '', templates: 0, fontsTotal: 0, fontsReady: 0, downloading: false, error: '安卓版不支持模板表情' };

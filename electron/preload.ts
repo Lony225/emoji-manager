@@ -1,6 +1,6 @@
-import { contextBridge, ipcRenderer } from 'electron';
-import type { EmojiBridge } from './bridge-types';
-import type { LanDevice, LanIncoming, LanJsonResponse, MemeProgress, UpdateState, UsageMap } from '../src/platform/types';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
+import type { EmojiBridge, PickedFoldersResult } from './bridge-types';
+import type { LanDevice, LanIncoming, LanJsonResponse, MemeProgress, RelayImport, UpdateState, UsageMap } from '../src/platform/types';
 
 function cleanError(e: unknown): Error {
   const msg = e instanceof Error ? e.message : String(e);
@@ -95,6 +95,30 @@ const bridge: EmojiBridge = {
   setLaunchAtLogin: (on) => invoke('login:set', on),
   quit: () => invoke('app:quit'),
   setWindowBackground: (color) => invoke('window:bg', color),
+
+  importViaMain: (req) => invoke('float:import', req),
+  onImportRequest(cb) {
+    ipcRenderer.on('import:request', async (_e, reqId: string, req: RelayImport) => {
+      try {
+        ipcRenderer.send('import:response', reqId, true, await cb(req));
+      } catch (err) {
+        ipcRenderer.send('import:response', reqId, false, err instanceof Error ? err.message : String(err));
+      }
+    });
+    // 主进程要等到这一声，才把浮窗的请求发过来
+    ipcRenderer.send('import:ready');
+  },
+  foldersToMain: (dirs) => invoke('float:folders', dirs.map((d) => webUtils.getPathForFile(d))),
+  onFoldersReceived(cb) {
+    ipcRenderer.on('import:folders', (_e, r: PickedFoldersResult) => cb(r));
+  },
+  floatDrag: (ev) => ipcRenderer.send('float:drag', ev),
+
+  qqLocate: (dir) => invoke('qq:locate', dir),
+  qqPickDir: (current) => invoke('qq:pickDir', current),
+  qqScan: (req) => invoke('qq:scan', req),
+  qqRelease: () => invoke('qq:release'),
+
   onDeepLink(cb) {
     ipcRenderer.on('deeplink', () => cb());
   },

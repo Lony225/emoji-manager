@@ -34,6 +34,7 @@ import { UpdateDialog } from './components/dialogs/UpdateDialog';
 import { BulkRenameDialog } from './components/dialogs/BulkRenameDialog';
 import { MakerDialog } from './components/dialogs/MakerDialog';
 import { MemeTemplatesDialog } from './components/dialogs/MemeTemplatesDialog';
+import { QqDialog } from './components/dialogs/QqDialog';
 import { formatHotkey } from './components/HotkeyInput';
 import { installUpdateListener, runUpdateCheck } from './ui/update';
 import { installDeepLinkHandler } from './ui/deeplink';
@@ -41,6 +42,7 @@ import { SUBSCRIPTIONS_ENABLED } from './core/features';
 import { installThumbWorker } from './ui/thumbs';
 import { installMobileHandlers } from './ui/mobile';
 import { installLanSync } from './ui/lan';
+import { installFloatImport } from './ui/floatImport';
 import { LanDevicesDialog } from './components/dialogs/LanDevicesDialog';
 import { DefaultPackDialog } from './components/dialogs/DefaultPackDialog';
 import { PublishDialog } from './components/dialogs/PublishDialog';
@@ -197,6 +199,8 @@ function Dialogs() {
       return <MakerDialog key={dialog.source.type === 'sticker' ? dialog.source.id : dialog.source.file.name} source={dialog.source} />;
     case 'memeTemplates':
       return <MemeTemplatesDialog key={dialog.stickerId ?? ''} stickerId={dialog.stickerId} />;
+    case 'qq':
+      return <QqDialog />;
     case 'defaultPack':
       return <DefaultPackDialog />;
     case 'publishPack':
@@ -230,6 +234,7 @@ export function App() {
     installThumbWorker();
     installMobileHandlers();
     installLanSync();
+    installFloatImport();
     installUpdateListener();
     installDefaultPack();
     // 自动测试启动的应用不查：测试不去连 GitHub，结果也不该取决于线上最新的版本号

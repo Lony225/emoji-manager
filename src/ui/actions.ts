@@ -1,4 +1,4 @@
-import { useLibraryStore, type ImportFile, type ImportResult } from '../core/store';
+import { addImportResult, emptyImportResult, useLibraryStore, type ImportFile, type ImportResult } from '../core/store';
 import { useUiStore, type MenuItem } from './uiStore';
 import type { ClipboardFile, FolderFile, PickedFolder } from '../platform/types';
 import { copySticker, copyStickers } from '../core/clipboard';
@@ -176,16 +176,19 @@ function describeImport(r: ImportResult, extra: string[] = [], where?: string): 
   ui().toast(parts.join('，') || '没有新的表情', r.failed ? 'error' : r.added || r.moved ? 'success' : 'info');
 }
 
-export async function importFileList(files: Iterable<File>, categoryId: string | null, opts: { mentionCategory?: boolean } = {}): Promise<void> {
+/** 返回放进来的表情（本来就有的也算） */
+export async function importFileList(files: Iterable<File>, categoryId: string | null, opts: { mentionCategory?: boolean } = {}): Promise<string[]> {
   const list = Array.from(files).filter(isImageFile);
   const { toast } = ui();
   if (list.length === 0) {
     toast('没有可导入的图片（支持 png / jpg / gif / webp / bmp / avif / svg）', 'error');
-    return;
+    return [];
   }
   if (list.length > 20) toast(`正在导入 ${list.length} 张图片…`);
-  const where = opts.mentionCategory && categoryId ? lib().categories.find((c) => c.id === categoryId)?.name : undefined;
-  describeImport(await lib().importFiles(await toImportFiles(list), categoryId), [], where);
+  const where = !opts.mentionCategory ? undefined : categoryId === null ? '未分类' : lib().categories.find((c) => c.id === categoryId)?.name;
+  const r = await lib().importFiles(await toImportFiles(list), categoryId);
+  describeImport(r, [], where);
+  return r.ids;
 }
 
 /** 当前正在看的分类（导入时默认放进去） */
@@ -249,14 +252,7 @@ const IMPORT_BATCH = 100;
  * subfoldersAsChildren 为 true 时，子文件夹逐级成为子分类，和文件夹结构一样多级。
  */
 export async function importFolders(folders: PickedFolder[], opts: FoldersImportOptions): Promise<FolderImportResult> {
-  const total: FolderImportResult = { added: 0, moved: 0, skipped: 0, failed: 0, errors: [], categoryNames: [] };
-  const merge = (r: ImportResult) => {
-    total.added += r.added;
-    total.moved += r.moved;
-    total.skipped += r.skipped;
-    total.failed += r.failed;
-    total.errors.push(...r.errors);
-  };
+  const total: FolderImportResult = { ...emptyImportResult(), categoryNames: [] };
   const importBatch = async (files: { f: FolderFile; categoryId: string | null }[]) => {
     for (let i = 0; i < files.length; i += IMPORT_BATCH) {
       const slice = files.slice(i, i + IMPORT_BATCH);
@@ -269,7 +265,7 @@ export async function importFolders(folders: PickedFolder[], opts: FoldersImport
           total.errors.push(`${f.name}：${errorMessage(e)}`);
         }
       }
-      merge(await lib().importFiles(batch, opts.targetCategoryId));
+      addImportResult(total, await lib().importFiles(batch, opts.targetCategoryId));
     }
   };
 
@@ -409,7 +405,8 @@ export async function pickAndImportPackage(): Promise<void> {
   await importPackageFile(file);
 }
 
-export async function importPackageFile(file: File): Promise<void> {
+/** 返回放进来的表情（本来就有的也算；没导入成是空的） */
+export async function importPackageFile(file: File): Promise<string[]> {
   const { toast } = ui();
   toast(`正在读取 ${file.name}…`);
   try {
@@ -418,8 +415,10 @@ export async function importPackageFile(file: File): Promise<void> {
     if (r.categoriesCreated) extra.push(`新建 ${r.categoriesCreated} 个分类`);
     if (r.missing) extra.push(`${r.missing} 个缺少图片`);
     describeImport(r, extra);
+    return r.ids;
   } catch (e) {
     toast(`导入失败：${errorMessage(e)}`, 'error');
+    return [];
   }
 }
 
@@ -527,8 +526,8 @@ async function filesFromUrls(urls: string[]): Promise<File[]> {
 }
 
 export interface LooseImportOptions {
-  /** 指定分类（拖到侧栏某个分类上时）；不传则按当前视图决定或询问 */
-  categoryId?: string;
+  /** 指定分类（拖到侧栏某个分类上、拖进浮窗时；null = 未分类）；不传则按当前视图决定或询问 */
+  categoryId?: string | null;
   /** 一起拖进来的文件夹 */
   folders?: PickedFolder[];
   /** 用户明确做了动作（点了“粘贴”、松开了拖放）：什么都没导入时要提示 */
@@ -540,9 +539,9 @@ export interface LooseImportOptions {
  * 1. 真正的文件（有名字的图片、zip、文件夹）直接用；
  * 2. 否则看网页片段 / 链接里有没有图片地址——从浏览器复制或拖来的图片走这里能拿到原图（GIF 保留动画）；
  * 3. 最后才用剪贴板位图（截图、聊天窗口里复制的图）。
- * 返回有没有导入东西。
+ * 返回放进来的表情（本来就有的也算）；要先问分类、要在对话框里选的，这时还没放进来，不在里面。
  */
-export async function importLoose(content: LooseContent, opts: LooseImportOptions = {}): Promise<boolean> {
+export async function importLoose(content: LooseContent, opts: LooseImportOptions = {}): Promise<string[]> {
   const { toast } = ui();
   const folders = opts.folders ?? [];
   const zips = content.files.filter((f) => /\.zip$/i.test(f.name));
@@ -560,18 +559,19 @@ export async function importLoose(content: LooseContent, opts: LooseImportOption
   if (images.length === 0 && bitmaps.length) {
     images = bitmaps.map((f, i) => new File([f], `粘贴的表情 ${i + 1}.png`, { type: f.type }));
   }
-  for (const z of zips) await importPackageFile(z);
+  const ids: string[] = [];
+  for (const z of zips) ids.push(...(await importPackageFile(z)));
   if (images.length) {
-    if (opts.categoryId !== undefined) await importFileList(images, opts.categoryId, { mentionCategory: true });
+    if (opts.categoryId !== undefined) ids.push(...(await importFileList(images, opts.categoryId, { mentionCategory: true })));
     else importImages(images);
   }
-  if (folders.length) openFoldersImport(folders, undefined, opts.categoryId);
+  if (folders.length) openFoldersImport(folders, undefined, opts.categoryId ?? undefined);
   const handled = zips.length > 0 || images.length > 0 || folders.length > 0;
   if (!handled && opts.explicit) {
     const hadSomething = content.files.length > 0 || content.uris.length > 0 || content.html !== '';
     toast(hadSomething ? '没有可导入的图片、文件夹或 zip 表情包' : '剪贴板里没有图片', 'error');
   }
-  return handled;
+  return ids;
 }
 
 /** 点了“粘贴”按钮之后短时间内到来的 paste 事件算作用户明确要粘贴 */
@@ -654,6 +654,29 @@ export async function handleDropEvent(e: DragEvent): Promise<void> {
     await importLoose({ ...content, files }, { folders, categoryId, explicit: true });
   } catch (err) {
     ui().toast(`导入失败：${errorMessage(err)}`, 'error');
+  }
+}
+
+/**
+ * 往浮窗里拖：图片放进 categoryId（null = 未分类），zip 按包里的分类放，文件夹交给主窗口去选怎么建分类
+ *（浮窗里没有对话框）。返回放进来的表情（本来就有的也算）。
+ */
+export async function handleFloatDrop(e: DragEvent, categoryId: string | null): Promise<string[]> {
+  // DataTransfer 过了事件就读不到了，要的东西都先同步取出来。文件夹只要它自己，里面有什么由主进程去列
+  const content = readTransfer(e.dataTransfer);
+  const files: File[] = [];
+  const dirs: File[] = [];
+  for (const item of Array.from(e.dataTransfer?.items ?? [])) {
+    const file = item.kind === 'file' ? item.getAsFile() : null;
+    if (file) (item.webkitGetAsEntry()?.isDirectory ? dirs : files).push(file);
+  }
+  try {
+    const ids = dirs.length > 0 && files.length === 0 ? [] : await importLoose({ ...content, files }, { categoryId, explicit: true });
+    if (dirs.length > 0) await platform.foldersToMain(dirs);
+    return ids;
+  } catch (err) {
+    ui().toast(`导入失败：${errorMessage(err)}`, 'error');
+    return [];
   }
 }
 

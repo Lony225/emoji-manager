@@ -27,6 +27,10 @@ import { registerMemeIpc, stopWorker as stopMemeWorker } from './memes';
 import { defaultDeviceName, LanService } from './lan';
 import { BuiltinUpdater, builtinUpdatesAvailable } from './updater';
 import { createSiteClient, defaultSourceFromEnv } from './site';
+import { ImportRelay } from './float-import';
+import { qqPictureResponse, registerQqIpc } from './qq';
+import { FloatLinger, type LingerReason } from '../src/core/floatLinger';
+import type { PickedFoldersResult } from './bridge-types';
 import type { BundledPack, LanConfig, LanTarget, RelinkResult, SiteRequest, SiteUpload, UpdateDownloadRequest } from '../src/platform/types';
 
 const DEV_URL = process.env.VITE_DEV_SERVER_URL;
@@ -413,11 +417,12 @@ function recordUsage(id: string): void {
 // ---------------------------------------------------------------- 自定义协议
 
 function registerProtocols(): void {
-  // sticker://library/<相对路径> → 数据目录中的图片
+  // sticker://library/<相对路径> → 数据目录中的图片；sticker://qq/<编号> → 从 QQ 的目录里列出来的图片
   protocol.handle('sticker', async (req) => {
     let abs: string;
     try {
       const u = new URL(req.url);
+      if (u.host === 'qq') return await qqPictureResponse(u.pathname.slice(1));
       abs = safeJoin(decodeURIComponent(u.pathname).replace(/^\/+/, ''));
     } catch {
       return new Response('Forbidden', { status: 403 });
@@ -517,7 +522,7 @@ interface PickedEntry {
   path: string;
 }
 
-/** 一次“选择文件夹”的结果：渲染进程只能读这次列出来的文件 */
+/** 一次列出来的文件夹内容（选择文件夹、往浮窗里拖文件夹）：渲染进程只能读这次列出来的文件 */
 interface PickSession {
   allowed: Set<string>;
   createdAt: number;
@@ -559,10 +564,15 @@ async function pickFolders(win: BrowserWindow | null) {
   };
   const r = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
   if (r.canceled || r.filePaths.length === 0) return null;
+  return listFolders(r.filePaths);
+}
+
+/** 列出这些文件夹里的图片，并允许页面读它们（选择文件夹、往浮窗里拖文件夹） */
+async function listFolders(dirs: string[]): Promise<PickedFoldersResult> {
   const token = crypto.randomUUID();
   const allowed = new Set<string>();
   const folders = [];
-  for (const dir of r.filePaths) {
+  for (const dir of dirs) {
     const files: PickedEntry[] = [];
     await walkImages(path.resolve(dir), files);
     for (const f of files) allowed.add(f.path);
@@ -571,7 +581,7 @@ async function pickFolders(win: BrowserWindow | null) {
   // 只保留最近一次选择；旧的（半小时前）顺手清掉
   for (const [k, s] of pickSessions) if (Date.now() - s.createdAt > 30 * 60 * 1000) pickSessions.delete(k);
   pickSessions.set(token, { allowed, createdAt: Date.now() });
-  const parents = new Set(r.filePaths.map((p) => path.dirname(path.resolve(p))));
+  const parents = new Set(dirs.map((p) => path.dirname(path.resolve(p))));
   const parentName = parents.size === 1 ? path.basename([...parents][0]) || undefined : undefined;
   return { token, parentName, folders };
 }
@@ -976,7 +986,31 @@ function createFloatWindow(): BrowserWindow {
   return win;
 }
 
+let lingerTimer: NodeJS.Timeout | null = null;
+
+function stopLinger(): void {
+  if (lingerTimer) clearInterval(lingerTimer);
+  lingerTimer = null;
+}
+
+/**
+ * 没固定的浮窗，焦点不在它身上了：不马上藏，看着光标等一等——从别的窗口往浮窗里拖图片，
+ * 第一步就是在那个窗口按下鼠标，浮窗当场失去焦点，立刻藏掉就永远拖不进来（等多久见 src/core/floatLinger.ts）
+ */
+function lingerFloat(reason: LingerReason): void {
+  stopLinger();
+  const win = floatWindow;
+  if (!win || win.isDestroyed() || !win.isVisible()) return;
+  const linger = new FloatLinger(reason, win.getBounds(), screen.getCursorScreenPoint(), Date.now());
+  lingerTimer = setInterval(() => {
+    // 自己藏了，或者焦点又回来了：不用再管
+    if (win.isDestroyed() || !win.isVisible() || win.isFocused()) stopLinger();
+    else if (linger.shouldHide(screen.getCursorScreenPoint(), Date.now())) hideFloat();
+  }, 50);
+}
+
 function showFloat(): void {
+  stopLinger();
   const win = floatWindow && !floatWindow.isDestroyed() ? floatWindow : createFloatWindow();
   const reveal = () => {
     if (win.isDestroyed()) return;
@@ -989,6 +1023,7 @@ function showFloat(): void {
 }
 
 function hideFloat(): void {
+  stopLinger();
   if (floatWindow && !floatWindow.isDestroyed()) floatWindow.hide();
 }
 
@@ -1304,6 +1339,24 @@ function registerIpc(): void {
   ipcMain.handle('float:hide', async () => hideFloat());
   ipcMain.handle('float:toggle', async () => toggleFloat());
   ipcMain.handle('main:show', async () => showMain());
+
+  // 往浮窗里拖图片：浮窗是只读的，交给主窗口的页面导入
+  const relay = new ImportRelay(() => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : createMainWindow(false)));
+  ipcMain.handle('float:import', async (_e, req: unknown) => relay.request(req));
+  ipcMain.handle('float:folders', async (_e, dirs: unknown) => {
+    const list = Array.isArray(dirs) ? dirs.filter((d): d is string => typeof d === 'string' && path.isAbsolute(d)) : [];
+    if (list.length === 0) throw new Error('没有认出拖进来的文件夹');
+    const [picked, win] = await Promise.all([listFolders(list), relay.main()]);
+    // 没东西可导入就在浮窗里说一声，不用把主窗口叫出来
+    if (picked.folders.every((f) => f.files.length === 0)) throw new Error('文件夹里没有支持的图片');
+    showMain();
+    win.webContents.send('import:folders', picked);
+  });
+  ipcMain.on('float:drag', (_e, ev: unknown) => {
+    if (ev === 'enter') stopLinger();
+    else if (ev === 'blur' || ev === 'leave' || ev === 'done') lingerFloat(ev);
+  });
+  registerQqIpc();
   ipcMain.handle('settings:apply', async (_e, s: unknown) => applyDesktopSettings(s));
 
   // 便携版从临时目录运行，登录项会指向一个随时被清理的路径，所以只有安装版能设
