@@ -1,7 +1,7 @@
 // 线上冒烟：对部署好的网站走一遍 登录 → 建表情包 → 上传 → 清单 / 图片 / 缩略图 → 删除，最后恢复原样。
 // 只用临时数据（一个叫“冒烟测试 / 临时”的表情包），验完就删；顺带量一下 5 MB 文件的上传、下载速度。
 // 用法：node site/deploy/smoke.mjs <网站地址> <口令文件>
-//   例：node site/deploy/smoke.mjs http://202.189.13.209:30037 G:/emoji-manager-keys/emoji-site-admin-password.txt
+//   例：node site/deploy/smoke.mjs http://202.189.13.202:30037 G:/emoji-manager-keys/emoji-site-admin-password.txt
 // 口令只从文件里读，不会打印出来。
 import crypto from 'node:crypto';
 import fs from 'node:fs';

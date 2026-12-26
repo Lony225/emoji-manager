@@ -5,7 +5,7 @@
 表情包管理器内置的**默认表情包**就是从这个网站同步的：应用里写死了它的地址（`src/core/defaultPack.ts` 的 `DEFAULT_PACK_SOURCE`），
 订阅的是整站清单 `/manifest.json`——站上放了什么，所有人的默认表情包里就有什么。
 
-- 现在的部署：XMM，`http://202.189.13.209:30037`（服务商 NAT 转发到这台机器的 8091，没有域名和证书，纯 HTTP）
+- 现在的部署：XMM，`http://202.189.13.202:30037`（服务商 NAT 转发到这台机器的 8091，没有域名和证书，纯 HTTP）
 - 以前的部署：PP，`https://emoji.ourmeetismyserendipity-pplovecpu.fun`
 
 ## 功能
@@ -79,10 +79,16 @@ bash site/deploy/deploy.sh
 部署完想确认线上是好的（登录、上传、清单、图片、缩略图各走一遍，顺带量一下 5 MB 文件的上传下载速度；只用一个临时表情包，验完就删）：
 
 ```bash
-node site/deploy/smoke.mjs http://202.189.13.209:30037 口令文件
+node site/deploy/smoke.mjs http://202.189.13.202:30037 口令文件
 ```
 
-公网 IP 或转发的端口变了：改 `deploy.sh` 里的 `PUBLIC_URL` 和应用里的 `DEFAULT_PACK_SOURCE`（应用要发新版本才生效；图片按内容哈希对得上，不会让大家重新下载）。
+公网 IP 或转发的端口变了：改 `public/client.json` 里的地址，传到 PP 站就生效，应用下次检查时自动换过去，不用发版（图片按内容哈希对得上，不会让大家重新下载）：
+
+```bash
+scp site/public/client.json PP:/var/www/emoji/public/client.json
+```
+
+另外把 `deploy.sh` 里的 `PUBLIC_URL` 和应用里的后备地址 `DEFAULT_PACK_SOURCE`（随下一版生效）也改掉。
 
 原来那台带域名和 HTTPS 的（PP）：`DEPLOY_HOST=PP bash site/deploy/deploy.sh [--init]`，第一次还要 `ssh PP "certbot --nginx -d emoji.ourmeetismyserendipity-pplovecpu.fun"`。
 

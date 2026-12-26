@@ -5,7 +5,16 @@
 import { useLibraryStore } from '../core/store';
 import { useUiStore } from './uiStore';
 import { hasUpdate, loadAdminSession, previewSignature, saveAdminSession, useDefaultPackStore, type AdminSession } from './defaultPackStore';
-import { DEFAULT_PACK_ID, DEFAULT_PACK_SOURCE, normalizeSource, reconcileDefaultSubscription } from '../core/defaultPack';
+import {
+  DEFAULT_PACK_CONFIG_URL,
+  DEFAULT_PACK_ID,
+  DEFAULT_PACK_SOURCE,
+  decodeCachedSource,
+  encodeCachedSource,
+  normalizeSource,
+  parseSourceConfig,
+  reconcileDefaultSubscription,
+} from '../core/defaultPack';
 import { errorMessage, type SyncPreview, type SyncResult } from '../core/subscription/sync';
 import { parseSiteState, planPublish, PublishAuthError, runPublish, siteError, type PublishApi, type PublishPlan, type SiteState } from '../core/publish';
 import { formatBytes, sha256Hex } from '../core/images';
@@ -24,6 +33,19 @@ const HASH_RE = /^[0-9a-f]{64}$/;
 /** 调试 / 自建服务器用的隐藏开关：localStorage 里放一个地址就改用它（写 none 则关掉）；桌面端的环境变量优先于它 */
 const SOURCE_OVERRIDE_KEY = 'emoji.defaultPack.source';
 
+/** 上次从配置文件读到的地址 */
+const REMOTE_SOURCE_KEY = 'emoji.defaultPack.remoteSource';
+/** 读配置最多等这么久：超时就沿用现在的地址，不耽误检查更新 */
+const CONFIG_TIMEOUT_MS = 5000;
+
+function cachedSource(): string {
+  try {
+    return decodeCachedSource(localStorage.getItem(REMOTE_SOURCE_KEY));
+  } catch {
+    return '';
+  }
+}
+
 function localOverride(): string | undefined {
   try {
     return localStorage.getItem(SOURCE_OVERRIDE_KEY)?.trim() || undefined;
@@ -36,7 +58,27 @@ function localOverride(): string | undefined {
 export function resolveDefaultSource(): string {
   const override = platform.defaultPackSource ?? localOverride();
   if (override !== undefined) return override.toLowerCase() === 'none' ? '' : normalizeSource(override);
-  return normalizeSource(DEFAULT_PACK_SOURCE);
+  return cachedSource() || normalizeSource(DEFAULT_PACK_SOURCE);
+}
+
+/** 读一次 PP 站上的配置，地址变了就换过去。手动指定了源（测试 / 自建服务器）时不读 */
+async function refreshDefaultSource(): Promise<void> {
+  if ((platform.defaultPackSource ?? localOverride()) !== undefined) return;
+  let source = '';
+  try {
+    const res = await platform.fetchText(DEFAULT_PACK_CONFIG_URL, CONFIG_TIMEOUT_MS);
+    if (res.ok) source = parseSourceConfig(res.text);
+  } catch {
+    /* 连不上 PP 站：沿用现在的地址 */
+  }
+  if (!source) return;
+  try {
+    localStorage.setItem(REMOTE_SOURCE_KEY, encodeCachedSource(source));
+  } catch {
+    /* 记不住也不要紧，下次再读 */
+  }
+  const store = useDefaultPackStore.getState();
+  if (store.source !== source) store.patch({ source, admin: loadAdminSession(source), preview: undefined });
 }
 
 export function sourceHost(source: string): string {
@@ -110,13 +152,19 @@ export function installDefaultPack(): void {
  * 不用下载就能完成的改动（改名、标签、认领本机已有的同一张图）直接做掉，不问。
  */
 export async function checkDefaultPack(mode: 'startup' | 'auto' | 'manual' = 'auto'): Promise<void> {
-  const store = useDefaultPackStore.getState();
+  const manual = mode === 'manual';
+  const unavailable = () => {
+    const store = useDefaultPackStore.getState();
+    const lib = useLibraryStore.getState();
+    if (!store.source || platform.windowRole !== 'main' || lib.saveBlocked || !lib.settings.defaultPack) return true;
+    return store.checking || store.updating || store.publish.running || !!lib.syncStatus[DEFAULT_PACK_ID]?.running;
+  };
+  if (unavailable()) return;
+  await refreshDefaultSource();
+  // 读配置的这会儿别处可能已经开始检查 / 更新了
+  if (unavailable()) return;
   const ui = useUiStore.getState();
   const lib = useLibraryStore.getState();
-  const manual = mode === 'manual';
-  if (!store.source || platform.windowRole !== 'main' || lib.saveBlocked) return;
-  if (!lib.settings.defaultPack) return;
-  if (store.checking || store.updating || store.publish.running || lib.syncStatus[DEFAULT_PACK_ID]?.running) return;
   ensureSubscription();
   lastAttemptAt = Date.now();
   // 安装包自带的还没装过（比如刚在设置里重新打开）：先装上，下面再和服务器比对差异

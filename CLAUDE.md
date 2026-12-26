@@ -31,7 +31,7 @@
 - `android/app/src/main/assets/public`、`capacitor.config.json`、`capacitor.plugins.json`、`res/xml/config.xml` 是 `cap sync` 生成的，不入库；改了 `src/` 要重新 `pnpm android:sync`。
 
 ## 默认表情包与它的服务器
-- 应用内置的默认表情包从表情包网站（`site/`）同步，地址写在 `src/core/defaultPack.ts` 的 `DEFAULT_PACK_SOURCE`，现在是 `http://202.189.13.209:30037`：XMM 那台服务器，在服务商的 NAT 后面，公网 30037 转发到它的 8091（nginx），再到 Node（127.0.0.1:8844）。没有域名和证书，是纯 HTTP。**端口转发由用户在服务商那边配**：需要新端口时只定内网端口并告诉用户，公网端口等用户给。
+- 应用内置的默认表情包从表情包网站（`site/`）同步。地址从 PP 站的 `/client.json` 读（正本 `site/public/client.json`，改了要传到 PP），`src/core/defaultPack.ts` 的 `DEFAULT_PACK_SOURCE` 只是读不到时的后备值，现在是 `http://202.189.13.202:30037`：XMM 那台服务器，在服务商的 NAT 后面，公网 30037 转发到它的 8091（nginx），再到 Node（127.0.0.1:8844）。没有域名和证书，是纯 HTTP。**端口转发由用户在服务商那边配**：需要新端口时只定内网端口并告诉用户，公网端口等用户给。
 - 部署：`bash site/deploy/deploy.sh`（默认 XMM；`--init` 是第一次；`DEPLOY_HOST=PP` 是原来那台带域名的）。服务名 `emoji-site`，数据在 `/var/www/emoji/data`，Node 在 `/opt/emoji-node`（单独放的一份，别动机器上其他服务的）。XMM 上还跑着别的项目的服务，不要碰。部署是把 `site/` 打包上传后覆盖解压，不会删线上多出来的文件：仓库里删掉的文件（比如 2026-12-02 换图标时的 `public/assets/icon.svg`）要另外 `ssh XMM "rm <那个文件>"`。部署前后各取一次 `/manifest.json` 比一下校验值，能确认数据没被动到；图片由 nginx 直接发，重启网站服务不影响正在下载表情的人。
 - 管理员口令在 `G:\emoji-manager-keys\emoji-site-admin-password.txt`（不入库；不要把内容打印到输出里，要用就让命令直接读文件）。换口令的命令见 `site/README.md`。
 - 服务器上放什么内容由用户自己决定：用应用里的「上传同步」或网站的 `/admin`。不要替用户往线上传表情；线上做验证只用临时数据，验完删掉。

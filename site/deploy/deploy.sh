@@ -12,8 +12,8 @@ SITE_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 case "$HOST" in
   XMM)
-    # XMM 在服务商的 NAT 后面：公网 202.189.13.209:30037 转发到这台机器的 8091（nginx），nginx 再把页面和接口交给 Node（127.0.0.1:8844）。
-    # 公网 IP 或转发的端口变了：改这里的 PUBLIC_URL，还有 src/core/defaultPack.ts 里的 DEFAULT_PACK_SOURCE。
+    # XMM 在服务商的 NAT 后面：公网 202.189.13.202:30037 转发到这台机器的 8091（nginx），nginx 再把页面和接口交给 Node（127.0.0.1:8844）。
+    # 公网 IP 或转发的端口变了：改这里的 PUBLIC_URL，还有 site/public/client.json（要传到 PP 站）和 src/core/defaultPack.ts 里的 DEFAULT_PACK_SOURCE。
     # 机器上没有系统级的 Node，单独放一份在 /opt/emoji-node，不碰别的服务自带的那些。
     NGINX_CONF=nginx-emoji-xmm.conf
     NODE_DIR=/opt/emoji-node
@@ -22,7 +22,7 @@ case "$HOST" in
     PNPM="$NODE_DIR/bin/npx --yes pnpm@10"
     REGISTRY=https://registry.npmmirror.com
     LOCAL_URL=http://127.0.0.1:8091
-    PUBLIC_URL=http://202.189.13.209:30037
+    PUBLIC_URL=http://202.189.13.202:30037
     ;;
   PP)
     NGINX_CONF=nginx-emoji.conf
