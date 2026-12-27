@@ -4,21 +4,19 @@ import {
   earlierBy,
   groupByDay,
   isQqNumber,
+  kindFromContent,
   lastPictureTime,
   locateQq,
   mergePictures,
   normalizeDir,
   parseQqName,
-  picturesFor,
   qqFileTime,
   qqStickerNames,
   savePathFromIni,
   scanQq,
-  shownFrom,
   type QqDirent,
   type QqFs,
   type QqImage,
-  type QqLists,
   type QqStat,
 } from './qq';
 
@@ -286,6 +284,69 @@ describe('扫描', () => {
   });
 });
 
+describe('表情包，还是普通图片', () => {
+  const data = 'D:/T/10001/nt_qq/nt_data';
+  const t = at(2026, 12, 5);
+
+  it('当表情收到的、收藏的都是；聊天图片里只有小图的是普通图片，当表情收到过或收藏过的是表情包，其他的要看内容', async () => {
+    const f = fakeFs({
+      [`${data}/Emoji/emoji-recv/2026-12/Ori/${md5(1)}.gif`]: { born: t },
+      [`${data}/Emoji/emoji-recv/2026-03/Thumb/${md5(2)}_0.png`]: { born: at(2026, 3, 1) },
+      [`${data}/Emoji/personal_emoji/Ori/${md5(3)}.png`]: { born: at(2023, 1, 1) },
+      [`${data}/Pic/2026-12/Ori/${md5(2)}.png`]: { born: t },
+      [`${data}/Pic/2026-12/Thumb/${md5(3)}_720.png`]: { born: t },
+      [`${data}/Pic/2026-12/Thumb/${md5(4)}_720.png`]: { born: t },
+      [`${data}/Pic/2026-12/Ori/${md5(5)}.png`]: { born: t },
+    });
+    const kinds = async (source: 'received' | 'chat' | 'personal') => Object.fromEntries((await scanQq(f.fs, data, source, 0)).map((p) => [p.key, p.kind]));
+    expect(await kinds('received')).toEqual({ [md5(1)]: 'sticker', [md5(2)]: 'sticker' });
+    expect(await kinds('personal')).toEqual({ [md5(3)]: 'sticker' });
+    f.stated.length = 0;
+    expect(await kinds('chat')).toEqual({ [md5(2)]: 'sticker', [md5(3)]: 'sticker', [md5(4)]: 'photo', [md5(5)]: undefined });
+    // 当没当过表情只看文件名，不用去取那些文件的信息
+    expect(f.stated.every((p) => p.includes('/Pic/'))).toBe(true);
+  });
+
+  it('收到的表情只看最近有的 12 个月', async () => {
+    const files: Parameters<typeof fakeFs>[0] = {};
+    for (let m = 1; m <= 12; m++) files[`${data}/Emoji/emoji-recv/2026-${String(m).padStart(2, '0')}/Ori/${md5(m)}.gif`] = { born: t };
+    files[`${data}/Emoji/emoji-recv/2025-12/Ori/${md5(20)}.gif`] = { born: t };
+    for (const k of [1, 20]) files[`${data}/Pic/2026-12/Ori/${md5(k)}.gif`] = { born: t };
+    const f = fakeFs(files);
+    const got = Object.fromEntries((await scanQq(f.fs, data, 'chat', 0)).map((p) => [p.key, p.kind]));
+    expect(got).toEqual({ [md5(1)]: 'sticker', [md5(20)]: undefined });
+    expect(f.listed.some((d) => d.includes('2025-12'))).toBe(false);
+  });
+
+  it('看内容：会动、小、接近方形的是表情包；截图、照片不是', () => {
+    const kind = (ext: string, width: number, height: number, more: { frames?: number; clear?: number } = {}) => kindFromContent({ ext, width, height, frames: 1, clear: 0, ...more });
+    for (const [ext, w, h, more] of [
+      ['gif', 240, 240, { frames: 12 }],
+      ['gif', 1600, 400, {}],
+      ['webp', 1200, 675, { frames: 30 }],
+      ['jpg', 240, 240, {}],
+      ['jpg', 500, 260, {}],
+      ['jpg', 1080, 1080, {}],
+      ['webp', 960, 1100, {}],
+      ['png', 370, 320, { clear: 0.4 }],
+    ] as const) {
+      expect(kind(ext, w, h, more), `${ext} ${w}×${h}`).toBe('sticker');
+    }
+    for (const [ext, w, h, more] of [
+      ['jpg', 1080, 2400, {}],
+      ['jpg', 4000, 3000, {}],
+      ['jpg', 720, 540, {}],
+      ['jpg', 500, 200, {}],
+      ['jpg', 2000, 2000, {}],
+      ['png', 300, 300, {}],
+      ['png', 900, 600, { clear: 0.01 }],
+      ['png', 2400, 1500, { clear: 0.2 }],
+    ] as const) {
+      expect(kind(ext, w, h, more), `${ext} ${w}×${h}`).toBe('photo');
+    }
+  });
+});
+
 describe('合并和分组', () => {
   const img = (key: number, time: number, more: Partial<QqImage> = {}): QqImage => ({ key: md5(key), id: `${key}-${time}`, time, size: 100, reduced: false, ...more });
 
@@ -298,20 +359,12 @@ describe('合并和分组', () => {
     expect(got).toEqual([img(3, 60, { id: '大', reduced: true, size: 20 }), img(1, 50, { id: '原图' }), img(2, 40)]);
   });
 
-  const lists: QqLists = {
-    received: [img(1, 100), img(2, 50)],
-    chat: [img(1, 90), img(3, 80), img(4, 20)],
-    personal: [img(5, 95), img(6, 5)],
-  };
-
-  it('“全部”里几种来源对齐到同一个时间，单个来源的看自己加载到哪', () => {
-    const ranges = { received: 40, chat: 10, personal: 60 };
-    expect(shownFrom(ranges, 'all')).toBe(60);
-    expect(picturesFor(lists, ranges, 'all').map((p) => p.key)).toEqual([md5(1), md5(5), md5(3)]);
-    expect(picturesFor(lists, ranges, 'received').map((p) => p.key)).toEqual([md5(1), md5(2)]);
-    expect(picturesFor(lists, ranges, 'chat').map((p) => p.time)).toEqual([90, 80, 20]);
-    expect(picturesFor(lists, ranges, 'personal').map((p) => p.key)).toEqual([md5(5)]);
-    expect(picturesFor(lists, { ...ranges, personal: 0 }, 'personal')).toHaveLength(2);
+  it('有一处知道是表情包，就是表情包；否则看用的是哪个文件', () => {
+    const kinds = (a: Partial<QqImage>, b: Partial<QqImage>) => mergePictures([img(1, 50, a)], [img(1, 10, b)]).map((p) => p.kind);
+    expect(kinds({}, { kind: 'sticker' })).toEqual(['sticker']);
+    expect(kinds({ kind: 'sticker' }, {})).toEqual(['sticker']);
+    // 这个月只有小图，上个月有原图：要看原图的内容
+    expect(kinds({ kind: 'photo', reduced: true }, {})).toEqual([undefined]);
   });
 
   it('往前看几天，到那一天的零点', () => {

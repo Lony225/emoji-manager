@@ -1,14 +1,15 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import { cellOffset, firstAt, indicesInBox, layoutDayGrid, topOf, visibleBlocks, type DayGrid } from '../core/dayGrid';
-import { formatBytes, maybeAnimated } from '../core/images';
-import type { QqDay, QqImage } from '../core/qq';
+import { formatBytes } from '../core/images';
+import type { QqDay } from '../core/qq';
+import type { QqShown } from '../core/qqView';
 import { platform } from '../platform';
 import { Icon } from '../ui/icons';
-import { worthAdding } from '../ui/qq';
-import { qqPictureHash, useQqThumb, useQqThumbBatches } from '../ui/qqThumbs';
+import { ownedNote, pictureTime, worthAdding } from '../ui/qq';
+import { useQqPicture } from '../ui/qqReader';
 
 interface ItemProps {
-  picture: QqImage;
+  picture: QqShown;
   index: number;
   left: number;
   top: number;
@@ -18,25 +19,22 @@ interface ItemProps {
   refreshed: number;
 }
 
-function timeText(time: number): string {
-  const d = new Date(time);
-  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-}
-
 /** 一张图。点击由外面的容器统一处理（看 data-index） */
 const QqItem = memo(function QqItem({ picture, index, left, top, size, selected, owned, refreshed }: ItemProps) {
-  const thumb = useQqThumb(picture.id, refreshed);
+  const { thumb, read } = useQqPicture(picture.id, refreshed);
   const [hover, setHover] = useState(false);
-  const hash = thumb ? qqPictureHash(picture.id) : undefined;
-  const where = hash === undefined ? undefined : owned.get(hash);
-  const animated = !!thumb && maybeAnimated(thumb.ext);
-  const lines = [`${timeText(picture.time)}，${formatBytes(picture.size)}${thumb ? `，${thumb.width} × ${thumb.height}` : ''}`];
+  const have = ownedNote(picture, owned);
+  const moving = !!read && read.frames > 1;
+  const copies = picture.copies ?? 1;
+  const lines = [`${pictureTime(picture.time)}，${formatBytes(picture.size)}${read ? `，${read.width} × ${read.height}` : ''}`];
   if (picture.reduced) lines.push('本机只有 QQ 压过的小图。在 QQ 里点开看一次，再点这里的“刷新”，就能用原图');
-  if (where !== undefined) lines.push(`已经有了，在“${where}”里`);
+  if (copies > 1) lines.push(`画面一样的有 ${copies} 张，只列出最清楚的这张`);
+  if (picture.repeat) lines.push('和另一张画面一样');
+  if (have) lines.push(have);
   return (
     <button
       type="button"
-      className={`qq-item${selected ? ' selected' : ''}${where === undefined ? '' : ' owned'}`}
+      className={`qq-item${selected ? ' selected' : ''}${have || picture.repeat ? ' faded' : ''}`}
       style={{ left, top, width: size, height: size }}
       data-index={index}
       data-key={picture.key}
@@ -46,11 +44,16 @@ const QqItem = memo(function QqItem({ picture, index, left, top, size, selected,
       onPointerEnter={() => setHover(true)}
       onPointerLeave={() => setHover(false)}
     >
-      {thumb ? <img src={hover && animated ? platform.qqPictureUrl(picture.id) : thumb.url} alt="" draggable={false} /> : <span className="ph">{thumb === null ? '打不开' : ''}</span>}
+      {thumb ? <img src={hover && moving ? platform.qqPictureUrl(picture.id) : thumb} alt="" draggable={false} /> : <span className="ph">{read === null ? '打不开' : ''}</span>}
       <span className="check">{selected && <Icon name="check" size={13} strokeWidth={3} />}</span>
+      <span className="zoom" title="看大图（双击、空格也行）">
+        <Icon name="zoomIn" size={15} />
+      </span>
       <span className="tags">
-        {where !== undefined && <i className="have">已添加</i>}
-        {thumb?.ext === 'gif' && <i>GIF</i>}
+        {have && <i className="have">已添加</i>}
+        {picture.repeat && <i>重复</i>}
+        {copies > 1 && <i>×{copies}</i>}
+        {moving && <i>{read.ext === 'gif' ? 'GIF' : '动图'}</i>}
         {picture.reduced && <i>小图</i>}
       </span>
     </button>
@@ -77,11 +80,15 @@ const HEADER = 38;
 
 interface Props {
   /** 新的在前 */
-  pictures: QqImage[];
+  pictures: QqShown[];
   days: QqDay[];
   minCell: number;
   selected: ReadonlySet<string>;
   onSelect: (selected: ReadonlySet<string>) => void;
+  /** 看这张的大图 */
+  onOpen: (key: string) => void;
+  /** 大图正看到哪张；没在看是 null */
+  viewing: string | null;
   /** 资料库里已经有的图：内容的哈希 → 在哪个分类 */
   owned: ReadonlyMap<string, string>;
   refreshed: number;
@@ -92,8 +99,9 @@ interface Props {
 /**
  * 按天分段的图片网格，只画看得见的（一次能有几万张）。
  * 点一下选中 / 取消，按住拖过去连着选，按住 Shift 点选中间的一段，每天的标题上能选中一整天。
+ * 点右上角的放大镜、双击、按空格看大图。
  */
-export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, refreshed, children }: Props) {
+export function QqGrid({ pictures, days, minCell, selected, onSelect, onOpen, viewing, owned, refreshed, children }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -120,28 +128,46 @@ export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, ref
     return () => observer.disconnect();
   }, []);
 
-  // 换了格子大小、窗口变宽、前面多了几张：让刚才看着的那张还在原来的地方
-  const before = useRef<{ grid: DayGrid; pictures: QqImage[] } | null>(null);
+  // 换了格子大小、窗口变宽、前面多了少了几张：让刚才看着的那张还在原来的地方
+  const before = useRef<{ grid: DayGrid; pictures: QqShown[] } | null>(null);
   useLayoutEffect(() => {
     const el = scrollRef.current!;
     const old = before.current;
     before.current = { grid, pictures };
     const i = old && scrolled.current > 0 ? firstAt(old.grid, scrolled.current) : -1;
     if (old && i >= 0) {
-      const now = pictures.findIndex((p) => p.key === old.pictures[i].key);
-      if (now >= 0) el.scrollTop = topOf(grid, now) + scrolled.current - topOf(old.grid, i);
+      const now = new Map(pictures.map((p, n) => [p.key, n]));
+      // 那张可能刚好被并到别的图里去了，就看它后面的
+      const j = old.pictures.findIndex((p, n) => n >= i && now.has(p.key));
+      if (j >= 0) el.scrollTop = topOf(grid, now.get(old.pictures[j].key)!) + scrolled.current - topOf(old.grid, j);
       scrolled.current = el.scrollTop;
     }
     setRow(Math.floor(scrolled.current / (grid.cell + grid.gap)));
   }, [grid, pictures]);
+
+  // 大图翻到哪张，这里就跟着滚到哪张；关掉大图，焦点回到刚看的那张上
+  const viewed = useRef<string | null>(null);
+  useEffect(() => {
+    const el = scrollRef.current!;
+    if (viewing === null) {
+      if (viewed.current !== null) el.querySelector<HTMLElement>(`[data-key="${viewed.current}"]`)?.focus({ preventScroll: true });
+      viewed.current = null;
+      return;
+    }
+    viewed.current = viewing;
+    const i = pictures.findIndex((p) => p.key === viewing);
+    if (i < 0) return;
+    const top = topOf(grid, i);
+    // 上面贴着这天的标题，别让它挡住
+    if (top - HEADER < el.scrollTop) el.scrollTop = top - HEADER;
+    else if (top + step > el.scrollTop + el.clientHeight) el.scrollTop = top + step - el.clientHeight;
+  }, [viewing]);
 
   // 焦点还在目录那一栏（对话框刚打开、刚回车打开了一个目录）就接过来：Ctrl+A、翻页键都该对着图片
   useEffect(() => {
     const at = document.activeElement;
     if (!at || at === document.body || at.matches('.qq-bar .input')) scrollRef.current!.focus({ preventScroll: true });
   }, []);
-
-  useQqThumbBatches();
 
   const pointAt = (client: { x: number; y: number }) => {
     const r = gridRef.current!.getBoundingClientRect();
@@ -161,7 +187,8 @@ export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, ref
     const next = { x: Math.min(d.x, p.x), y: Math.min(d.y, p.y), w: Math.abs(p.x - d.x), h: Math.abs(p.y - d.y) };
     setBox((b) => (b && b.x === next.x && b.y === next.y && b.w === next.w && b.h === next.h ? b : next));
     const hits = indicesInBox(grid, next);
-    const mark = `${hits.length}:${hits[0]}:${hits[hits.length - 1]}`;
+    // 拖着的时候列表也可能变（又认出几张），所以看的是哪几张图，不是第几张
+    const mark = `${hits.length}:${pictures[hits[0]]?.key}:${pictures[hits[hits.length - 1]]?.key}`;
     if (mark === d.hits) return;
     d.hits = mark;
     const out = new Set(d.base);
@@ -180,8 +207,8 @@ export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, ref
     if (e.button !== 0 || e.pointerType === 'touch') return;
     const target = e.target as HTMLElement;
     const item = target.closest<HTMLElement>('.qq-item');
-    // 按在标题上的按钮、下面的“再往前看”上，或者滚动条上
-    if (!item && (target.closest('button') || e.nativeEvent.offsetX >= scrollRef.current!.clientWidth)) return;
+    // 按在放大镜、标题上的按钮、下面的“再往前看”上，或者滚动条上
+    if (target.closest('.zoom') || (!item && (target.closest('button') || e.nativeEvent.offsetX >= scrollRef.current!.clientWidth))) return;
     const client = { x: e.clientX, y: e.clientY };
     drag.current = { ...pointAt(client), base: selected, remove: !!item && selected.has(item.dataset.key!), active: false, client, hits: '' };
   };
@@ -211,6 +238,10 @@ export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, ref
     if (dragged.current && e.detail > 0) return;
     const item = (e.target as HTMLElement).closest<HTMLElement>('.qq-item');
     if (!item) return;
+    if ((e.target as HTMLElement).closest('.zoom')) {
+      onOpen(item.dataset.key!);
+      return;
+    }
     const index = Number(item.dataset.index);
     const { key } = pictures[index];
     const next = new Set(selected);
@@ -224,7 +255,13 @@ export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, ref
     onSelect(next);
   };
 
-  /** 选中 / 取消一整天；已经添加过的、打不开的不选 */
+  const openAt = (target: EventTarget) => {
+    const item = (target as HTMLElement).closest<HTMLElement>('.qq-item');
+    if (item) onOpen(item.dataset.key!);
+    return !!item;
+  };
+
+  /** 选中 / 取消一整天；重复的、已经添加过的、打不开的不选 */
   const toggleDay = (start: number, count: number, on: boolean) => {
     const next = new Set(selected);
     for (const p of pictures.slice(start, start + count)) {
@@ -251,6 +288,11 @@ export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, ref
       onPointerUp={endDrag}
       onPointerCancel={endDrag}
       onClick={onClick}
+      // 双击的那两下点击，一下选中一下取消，正好抵消
+      onDoubleClick={(e) => openAt(e.target)}
+      onKeyDown={(e) => {
+        if (e.key === ' ' && !e.repeat && openAt(e.target)) e.preventDefault();
+      }}
     >
       <div ref={gridRef} className="qq-grid" style={{ height: grid.height }}>
         {shown.map(({ block, from, to }) => {
@@ -264,7 +306,7 @@ export function QqGrid({ pictures, days, minCell, selected, onSelect, owned, ref
                 <b>{day.label}</b>
                 <span className="hint num">{day.count} 张</span>
                 {fresh.length > 0 && (
-                  <button type="button" className="btn sm" title={all ? undefined : '已经添加过的不选'} onClick={() => toggleDay(b.start, b.count, !all)}>
+                  <button type="button" className="btn sm" title={all ? undefined : '重复的、已经添加过的不选'} onClick={() => toggleDay(b.start, b.count, !all)}>
                     {all ? '取消这天' : '全选这天'}
                   </button>
                 )}

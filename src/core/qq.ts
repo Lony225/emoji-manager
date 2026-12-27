@@ -6,13 +6,17 @@
  *   Emoji/emoji-recv/<年-月>/{Ori,Thumb}  聊天里收到的表情
  *   Emoji/personal_emoji/{Ori,Thumb}      自己收藏的表情
  * Ori 里是原图，叫 <MD5>.<扩展名>；Thumb 里是 QQ 自己压的小图，叫 <MD5>_720.<扩展名> 这样。
- * 没点开看过的图只有 Thumb 里有。扩展名不可信（.png 里装着 GIF 的很多），真正的格式得看文件头。
+ * 没点开看过的图只有 Thumb 里有；小的图 QQ 自己就会把原图下下来。
+ * 扩展名不可信（.png 里装着 GIF 的很多），真正的格式得看文件头。
  *
  * 这里只有规则，读文件系统的办法由调用方给：主进程给真的，单元测试给假的。路径一律用 / 分隔。
  */
 
 export type QqSource = 'received' | 'chat' | 'personal';
 export const QQ_SOURCES: readonly QqSource[] = ['received', 'chat', 'personal'];
+
+/** 表情包，还是普通图片（截图、照片） */
+export type QqKind = 'sticker' | 'photo';
 
 /** 一张图：原图和它的几种小图合成一条 */
 export interface QqPicture {
@@ -24,6 +28,8 @@ export interface QqPicture {
   size: number;
   /** 本机没有原图，只有 QQ 压过的小图 */
   reduced: boolean;
+  /** 是表情包还是普通图片。没写的，要看了内容才知道（kindFromContent） */
+  kind?: QqKind;
 }
 
 /** 扫描出来的图：文件在哪 */
@@ -269,20 +275,61 @@ async function scanFolder(fs: QqFs, dir: string, month: Month | null, from: numb
 export async function scanQq(fs: QqFs, data: string, source: QqSource, from: number, to = Infinity): Promise<QqFoundPicture[]> {
   const base = join(data, SOURCE_DIR[source]);
   // 收藏的表情不按月分
-  if (source === 'personal') return mergePictures(await scanFolder(fs, base, null, from, to));
+  if (source === 'personal') return mergePictures(await scanFolder(fs, base, null, from, to)).map((p) => ({ ...p, kind: 'sticker' }));
   const lists: QqFoundPicture[][] = [];
   for (const e of (await fs.list(base)) ?? []) {
     const month = e.dir ? parseMonth(e.name) : null;
     if (month && month.start < to && month.end > from) lists.push(await scanFolder(fs, join(base, e.name), month, from, to));
   }
-  return mergePictures(...lists);
+  const found = mergePictures(...lists);
+  if (source === 'received' || found.length === 0) return found.map((p) => ({ ...p, kind: 'sticker' }));
+  const known = await stickerKeys(fs, data);
+  return found.map((p) => ({ ...p, kind: known.has(p.key) ? 'sticker' : p.reduced ? 'photo' : undefined }));
 }
 
-// ---------------------------------------------------------------- 合并、分页签、按天分组
+// ---------------------------------------------------------------- 表情包，还是普通图片
+
+/**
+ * 对方按“表情”发来的和按“图片”发来的，QQ 分开存。按表情发的当然是表情包；麻烦的是表情包也常常当图片发（从相册、别的
+ * 软件里转过来的），和截图、照片混在一起。聊天图片这样分（规则是拿实际收到的几千张图统计出来的，不是识别画面内容）：
+ * - 同一个文件当表情收到过、收藏过 → 表情包
+ * - 本机只有小图 → 普通图片：小的图 QQ 会自己下原图，留着小图的都是大图
+ * - 剩下的看内容：kindFromContent
+ */
+async function stickerKeys(fs: QqFs, data: string): Promise<Set<string>> {
+  const received = join(data, SOURCE_DIR.received);
+  // 文件名就是内容的 MD5，列一下目录就行。再早的有上万个，对得上的却没几个
+  const months = ((await fs.list(received)) ?? []).filter((e) => e.dir && parseMonth(e.name)).map((e) => join(received, e.name));
+  const dirs = [join(data, SOURCE_DIR.personal), ...months.sort().slice(-12)];
+  const keys = new Set<string>();
+  await Promise.all(
+    dirs.flatMap((dir) =>
+      ['Ori', 'Thumb'].map(async (sub) => {
+        for (const e of (await fs.list(join(dir, sub))) ?? []) {
+          const name = e.dir ? null : parseQqName(e.name);
+          if (name) keys.add(name.key);
+        }
+      }),
+    ),
+  );
+  return keys;
+}
+
+/** 从内容看是不是表情包：表情包会动，或者小、接近方形；截图、照片大，又扁又长。clear 是透明的像素占几成 */
+export function kindFromContent(p: { ext: string; width: number; height: number; frames: number; clear: number }): QqKind {
+  if (p.ext === 'gif' || p.frames > 1) return 'sticker';
+  const long = Math.max(p.width, p.height);
+  const ratio = long / Math.max(1, Math.min(p.width, p.height));
+  // 不会动的 PNG 几乎都是截图，多小都是；抠掉了背景的才是贴纸（圆角窗口的截图也有一点点透明）
+  if (p.ext === 'png') return p.clear > 0.03 && long <= 1300 && ratio <= 2 ? 'sticker' : 'photo';
+  return (long <= 520 && ratio <= 2) || (long <= 1300 && ratio <= 1.2) ? 'sticker' : 'photo';
+}
+
+// ---------------------------------------------------------------- 合并、按天分组
 
 /**
  * 同一张图出现在好几处（好几个月都收到过、既是聊天图片又是表情）时合成一条，新的在前。
- * 时间算最近那次的；文件用最好的：有原图用原图，都没有就用大的
+ * 时间算最近那次的；文件用最好的：有原图用原图，都没有就用大的；有一处是表情包就是表情包
  */
 export function mergePictures<T extends QqPicture>(...lists: T[][]): T[] {
   const byKey = new Map<string, T>();
@@ -295,27 +342,11 @@ export function mergePictures<T extends QqPicture>(...lists: T[][]): T[] {
       }
       const better = prev.reduced !== p.reduced ? (prev.reduced ? p : prev) : p.size > prev.size ? p : prev;
       const time = Math.max(prev.time, p.time);
-      byKey.set(p.key, better.time === time ? better : { ...better, time });
+      const kind = prev.kind === 'sticker' || p.kind === 'sticker' ? 'sticker' : better.kind;
+      byKey.set(p.key, better.time === time && better.kind === kind ? better : { ...better, time, kind });
     }
   }
   return Array.from(byKey.values()).sort((a, b) => b.time - a.time || (a.key < b.key ? -1 : 1));
-}
-
-export type QqTab = 'all' | QqSource;
-/** 每种来源各自加载到了什么 */
-export type QqLists = Record<QqSource, QqImage[]>;
-/** 每种来源各自加载到了什么时候为止（毫秒） */
-export type QqRanges = Record<QqSource, number>;
-
-/** 这个页签里显示到什么时候为止：“全部”里几种来源要对齐，不然有的日子会只剩一种来源，看着像那天没有别的图 */
-export function shownFrom(ranges: QqRanges, tab: QqTab): number {
-  return tab === 'all' ? Math.max(...QQ_SOURCES.map((s) => ranges[s])) : ranges[tab];
-}
-
-/** 这个页签里显示的图，新的在前 */
-export function picturesFor(lists: QqLists, ranges: QqRanges, tab: QqTab): QqImage[] {
-  const from = shownFrom(ranges, tab);
-  return mergePictures(...(tab === 'all' ? QQ_SOURCES.map((s) => lists[s]) : [lists[tab]])).filter((p) => p.time >= from);
 }
 
 /** 从 from 再往前看 days 天：到那一天的零点，一天要么都看得到，要么都看不到 */

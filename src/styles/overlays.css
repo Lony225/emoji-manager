@@ -1343,11 +1343,14 @@ kbd {
 
 /* ---- 从 QQ 收到的图片里挑 ---- */
 .dialog.qq {
+  /* 不让里面不折行的字把它撑得比窗口还宽 */
+  min-width: 0;
   max-width: 1080px;
   height: calc(100vh - 40px);
 }
 
 .dialog.qq .body {
+  position: relative;
   padding: 12px 0 0;
   gap: 0;
   overflow: hidden;
@@ -1383,6 +1386,32 @@ kbd {
 
 .qq-bar .spacer {
   flex: 1;
+}
+
+.qq-bar.tools > .segmented,
+.qq-bar.tools > .btn {
+  flex: none;
+}
+
+/* 窗口窄的时候放不下，缩短的是这几个字 */
+.qq-note {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.qq-note span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.qq-note.busy {
+  flex: none;
 }
 
 .qq-error {
@@ -1455,7 +1484,7 @@ kbd {
   pointer-events: none;
 }
 
-.qq-item.owned:not(.selected) img {
+.qq-item.faded:not(.selected) img {
   opacity: 0.4;
 }
 
@@ -1492,6 +1521,31 @@ kbd {
 .qq-item.selected .check {
   background: var(--accent);
   border-color: var(--accent);
+}
+
+.qq-item .zoom {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 24px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.5);
+  color: #fff;
+  cursor: zoom-in;
+  opacity: 0;
+  transition: opacity 0.1s;
+}
+
+.qq-item:hover .zoom,
+.qq-item:focus-visible .zoom {
+  opacity: 1;
+}
+
+.qq-item .zoom:hover {
+  background: rgba(0, 0, 0, 0.78);
 }
 
 .qq-item .tags {
@@ -1541,6 +1595,113 @@ kbd {
 
 .qq-empty .hint {
   max-width: 46em;
+}
+
+/* 大图盖住图片列表，底下“放到哪、添加”那一栏还露着 */
+.qq-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  outline: none;
+}
+
+.qq-screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.qq-stage {
+  display: flex;
+  height: 100%;
+  overflow: hidden;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.qq-stage.zoomed {
+  overflow: auto;
+}
+
+/* 用外边距居中：放大到比这块地方还大时，左边和上边才滚得到 */
+.qq-big {
+  position: relative;
+  flex: none;
+  margin: auto;
+  background: var(--tile);
+  color: var(--ink-3);
+}
+
+.qq-big[hidden] {
+  display: none;
+}
+
+.qq-big img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.qq-big img.loading {
+  position: absolute;
+  inset: 0;
+  visibility: hidden;
+}
+
+.qq-big img.zoomable {
+  cursor: zoom-in;
+}
+
+.zoomed .qq-big img.zoomable {
+  cursor: zoom-out;
+}
+
+.qq-back,
+.qq-turn {
+  position: absolute;
+  box-shadow: var(--shadow-sm);
+}
+
+.qq-back {
+  top: 10px;
+  left: 12px;
+}
+
+.btn.qq-turn {
+  top: calc(50% - 18px);
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+
+.qq-turn.prev {
+  left: 12px;
+}
+
+/* 离右边远一点：按原始大小看时那里有滚动条 */
+.qq-turn.next {
+  right: 20px;
+}
+
+.qq-about {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 18px;
+  font-size: 12.5px;
+}
+
+.qq-about .facts {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
 }
 
 /* 这个对话框占满整个窗口：提示条放到底下那一栏的上面，别挡住“已选几张”和“放到哪” */

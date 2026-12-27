@@ -1,21 +1,24 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { earlierBy, groupByDay, mergePictures, picturesFor, QQ_SOURCES, shownFrom, type QqImage, type QqTab } from '../../core/qq';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { earlierBy, groupByDay } from '../../core/qq';
+import { shownFrom, type QqTab } from '../../core/qqView';
 import { categoryLabel, flattenTree } from '../../core/selectors';
 import { useLibraryStore } from '../../core/store';
 import { errorMessage } from '../../core/subscription/sync';
 import { platform } from '../../platform';
 import { currentCategoryId, isEditableTarget } from '../../ui/actions';
 import { Icon, Spinner } from '../../ui/icons';
-import { addQqPictures, useQqPictures, worthAdding } from '../../ui/qq';
+import { addQqPictures, useQqPictures, useQqViews, worthAdding } from '../../ui/qq';
+import { qqSettled, readAhead } from '../../ui/qqReader';
 import { useUiStore } from '../../ui/uiStore';
 import { Modal } from '../Dialog';
 import { QqGrid } from '../QqGrid';
+import { QqPreview } from '../QqPreview';
 
-const TABS: { key: QqTab; label: string; what: string }[] = [
-  { key: 'all', label: '全部', what: '图片' },
-  { key: 'received', label: '收到的表情', what: '收到的表情' },
-  { key: 'chat', label: '聊天图片', what: '聊天图片' },
-  { key: 'personal', label: '我收藏的', what: '新收藏的表情' },
+const TABS: { key: QqTab; label: string; what: string; hint: string }[] = [
+  { key: 'sticker', label: '表情包', what: '表情包', hint: '当表情发来的，加上聊天图片里像表情包的：会动的、小的、接近方形的，还有以前当表情收到过的' },
+  { key: 'photo', label: '普通图片', what: '普通图片', hint: '聊天图片里像截图、照片的。分错了的表情包在这里找' },
+  { key: 'personal', label: '我收藏的', what: '新收藏的表情', hint: '自己在 QQ 里收藏的表情' },
+  { key: 'all', label: '全部', what: '图片', hint: '上面几种放在一起' },
 ];
 
 const SIZES = [
@@ -27,6 +30,8 @@ const SIZE_KEY = 'qq.size';
 /** 上次添加到了哪个分类 */
 const CATEGORY_KEY = 'qq.category';
 const NEW_CATEGORY = '+';
+/** 刚列出来时，最多等这么久再显示（毫秒）：先把哪些是表情包、哪些重复、哪些早就有了弄清楚，免得图片在眼前挪来挪去 */
+const SORTING = 1200;
 
 /** 12 月 25 日；不是今年的带年份，不是正好零点的带钟点 */
 function dateText(time: number): string {
@@ -43,7 +48,7 @@ export function QqDialog() {
   const qq = useQqPictures();
   const { location, account, lists, ranges, busy } = qq;
 
-  const [tab, setTab] = useState<QqTab>('all');
+  const [tab, setTab] = useState<QqTab>('sticker');
   const [size, setSize] = useState(() => SIZES.find((s) => s.key === localStorage.getItem(SIZE_KEY)) ?? SIZES[1]);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [adding, setAdding] = useState<{ done: number; total: number } | null>(null);
@@ -80,11 +85,53 @@ export function QqDialog() {
   };
 
   // —— 图片 ——
-  const views = useMemo(() => Object.fromEntries(TABS.map((t) => [t.key, picturesFor(lists, ranges, t.key)])) as Record<QqTab, QqImage[]>, [lists, ranges]);
-  const pictures = views[tab];
+  /** 重复的、表情库里早就有的也列出来 */
+  const [everything, setEverything] = useState(false);
+  const { views, all } = useQqViews(lists, ranges, everything);
+  const { pictures, pending, standIns, repeats, had } = views[tab];
   const days = useMemo(() => groupByDay(pictures, Date.now()), [pictures]);
   const from = shownFrom(ranges, tab);
   const { what } = TABS.find((t) => t.key === tab)!;
+
+  useEffect(() => readAhead(pending, pictures), [pending, pictures]);
+  const [sorted, setSorted] = useState(false);
+  const clear = pending.length === 0 && (sorted || qqSettled(pictures));
+  useEffect(() => {
+    if (busy === 'open' || clear) {
+      setSorted(busy !== 'open');
+      return;
+    }
+    const timer = setTimeout(() => setSorted(true), SORTING);
+    return () => clearTimeout(timer);
+  }, [busy, clear]);
+
+  // 选着的发现和别的一样，换成留下的那张；发现表情库里早就有，就不选了
+  useEffect(() => {
+    setSelected((s) => {
+      const keys = Array.from(s);
+      if (!keys.some((key) => standIns.has(key))) return s;
+      return new Set(keys.map((key) => (standIns.has(key) ? standIns.get(key) : key)).filter((key) => typeof key === 'string'));
+    });
+  }, [standIns]);
+
+  // —— 大图 ——
+  const [viewing, setViewing] = useState<string | null>(null);
+  const lastAt = useRef(0);
+  let at = viewing === null ? -1 : pictures.findIndex((p) => p.key === (standIns.get(viewing) ?? viewing));
+  // 正看着的这张刚好认出来是表情库里早就有的，从列表里去掉了：接着看它后面那张
+  if (viewing !== null && at < 0) at = Math.min(lastAt.current, pictures.length - 1);
+  useEffect(() => {
+    lastAt.current = Math.max(0, at);
+    // 一张都不剩了
+    if (at < 0) setViewing(null);
+  }, [at]);
+  const toggle = (key: string) =>
+    setSelected((s) => {
+      const next = new Set(s);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
+  const turn = (step: number) => at + step >= 0 && at + step < pictures.length && setViewing(pictures[at + step].key);
 
   const stickers = useLibraryStore((s) => s.stickers);
   const categories = useLibraryStore((s) => s.categories);
@@ -97,24 +144,46 @@ export function QqDialog() {
     const fresh = pictures.filter((p) => worthAdding(p, owned));
     setSelected((s) => new Set([...s, ...fresh.map((p) => p.key)]));
   };
-  const shortcuts = useRef({ selectAll, count: selected.size });
-  shortcuts.current = { selectAll, count: selected.size };
+  /** 看大图时按的键；不归这里管的返回 false */
+  const viewerKey = (e: KeyboardEvent): boolean => {
+    // 焦点在底下那一栏的按钮上：回车、空格是按那个按钮
+    const onButton = !!(e.target as Element).closest?.('.dialog.qq footer button');
+    if (e.key === 'ArrowLeft') turn(-1);
+    else if (e.key === 'ArrowRight') turn(1);
+    else if (e.key === 'Escape') setViewing(null);
+    else if ((e.key !== ' ' && e.key !== 'Enter') || onButton) return false;
+    // 按住不放会一直来：空格打开大图以后手还没松开，别马上又关掉
+    else if (e.repeat) return true;
+    else if (e.key === ' ') setViewing(null);
+    else toggle(pictures[at].key);
+    return true;
+  };
+  const keys = { selectAll, viewerKey, viewing: at >= 0, count: selected.size };
+  const shortcuts = useRef(keys);
+  shortcuts.current = keys;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isEditableTarget(e.target)) return;
-      if (e.key === 'Escape' && shortcuts.current.count > 0) {
+      const now = shortcuts.current;
+      if (now.viewing) {
+        if (!now.viewerKey(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+      } else if (e.key === 'Escape' && now.count > 0) {
         // 先取消选择，再按一次才关对话框
         e.stopPropagation();
         setSelected(new Set());
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
-        shortcuts.current.selectAll();
+        now.selectAll();
       }
     };
     // 对话框自己在 window 上听 Esc，要赶在它前面
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
+  // 看大图时，右上角的叉也是先退回图片列表
+  const close = useCallback(() => (shortcuts.current.viewing ? setViewing(null) : closeDialog()), [closeDialog]);
 
   // —— 添加 ——
   const options = useMemo(() => flattenTree(categories), [categories]);
@@ -122,8 +191,7 @@ export function QqDialog() {
   const [newName, setNewName] = useState('QQ 表情');
   const targetId = target === NEW_CATEGORY || categories.some((c) => c.id === target) ? target : '';
   // 几个页签里选的都算
-  const everything = useMemo(() => mergePictures(...QQ_SOURCES.map((s) => lists[s])), [lists]);
-  const chosen = useMemo(() => everything.filter((p) => selected.has(p.key)), [everything, selected]);
+  const chosen = useMemo(() => all.filter((p) => selected.has(p.key)), [all, selected]);
   const elsewhere = useMemo(() => chosen.length - pictures.filter((p) => selected.has(p.key)).length, [chosen, pictures, selected]);
 
   const add = async () => {
@@ -172,7 +240,7 @@ export function QqDialog() {
   );
 
   let content: React.ReactNode;
-  if (busy === 'open') {
+  if (busy === 'open' || (account && !sorted)) {
     content = (
       <div className="qq-empty">
         <Spinner size={22} />
@@ -191,7 +259,7 @@ export function QqDialog() {
     const last = account.lastUsed > 0 && account.lastUsed < from && tab !== 'personal' ? earlierBy(account.lastUsed, 0) : 0;
     content = (
       <div className="qq-empty">
-        <p>这段时间没有{what}</p>
+        <p>{pending.length > 0 ? '正在分辨哪些是表情包…' : had > 0 ? `这段时间的${what}，表情库里都有了（${had} 张）` : `这段时间没有${what}`}</p>
         {last > 0 && (
           <p>
             这个 QQ 号最近一次存进图片大约是 {dateText(last)}{' '}
@@ -205,16 +273,28 @@ export function QqDialog() {
     );
   } else {
     content = (
-      <QqGrid key={`${account.dir}|${tab}`} pictures={pictures} days={days} minCell={size.cell} selected={selected} onSelect={setSelected} owned={owned} refreshed={qq.refreshed}>
+      <QqGrid
+        key={`${account.dir}|${tab}`}
+        pictures={pictures}
+        days={days}
+        minCell={size.cell}
+        selected={selected}
+        onSelect={setSelected}
+        onOpen={setViewing}
+        viewing={at >= 0 ? pictures[at].key : null}
+        owned={owned}
+        refreshed={qq.refreshed}
+      >
         {more}
       </QqGrid>
     );
   }
+  const hidden = [repeats > 0 && `重复 ${repeats} 张`, had > 0 && `库里已有 ${had} 张`].filter(Boolean).join('、');
 
   return (
     <Modal
-      title="从 QQ 收到的图片里挑"
-      onClose={closeDialog}
+      title={at >= 0 ? '看大图' : '从 QQ 收到的图片里挑'}
+      onClose={close}
       className="qq"
       stay
       footer={
@@ -230,7 +310,7 @@ export function QqDialog() {
                   </button>
                 </>
               ) : (
-                <span className="hint">点一下选中，按住拖过去连着选，按住 Shift 点选中间一段</span>
+                <span className="hint">{at >= 0 ? '← → 翻页，回车选中，空格或 Esc 返回' : '点一下选中，双击看大图，按住拖过去连着选，按住 Shift 点选中间一段'}</span>
               )}
             </div>
             <label className="qq-target">
@@ -298,17 +378,33 @@ export function QqDialog() {
       </form>
       {(dirError || qq.error) && <div className="qq-error">{dirError || `读取失败：${qq.error}`}</div>}
       {account && (
-        <div className="qq-bar">
-          <div className="segmented" role="group" aria-label="来源">
+        <div className="qq-bar tools">
+          <div className="segmented" role="group" aria-label="种类">
             {TABS.map((t) => (
-              <button key={t.key} type="button" className={tab === t.key ? 'active' : ''} onClick={() => setTab(t.key)}>
-                {t.label} {busy === 'open' ? '' : views[t.key].length}
+              <button key={t.key} type="button" className={tab === t.key ? 'active' : ''} title={t.hint} onClick={() => setTab(t.key)}>
+                {t.label} {busy === 'open' || !sorted ? '' : views[t.key].pictures.length}
               </button>
             ))}
           </div>
           <button type="button" className="btn sm" disabled={!!busy} onClick={qq.refresh} title="看看有没有新收到的">
             {busy === 'refresh' ? <Spinner size={14} /> : <Icon name="sync" size={14} />} 刷新
           </button>
+          {sorted && pending.length > 0 && (
+            <span className="qq-note busy">
+              <Spinner size={12} /> 还有 {pending.length} 张在分辨
+            </span>
+          )}
+          {sorted && hidden && (
+            <span className="qq-note" title={`${hidden}\n重复：和这里的另一张画面一样。库里已有：打开这里之前，表情库里就有它，或者有一张画面一样的`}>
+              <span>
+                {everything ? '' : '已隐藏'}
+                {hidden}
+              </span>
+              <button type="button" className="btn sm" onClick={() => setEverything(!everything)}>
+                {everything ? '隐藏' : '显示'}
+              </button>
+            </span>
+          )}
           <span className="spacer" />
           <div className="segmented" role="group" aria-label="图片大小">
             {SIZES.map((s) => (
@@ -328,6 +424,18 @@ export function QqDialog() {
         </div>
       )}
       {content}
+      {at >= 0 && (
+        <QqPreview
+          pictures={pictures}
+          at={at}
+          selected={selected.has(pictures[at].key)}
+          owned={owned}
+          refreshed={qq.refreshed}
+          onMove={turn}
+          onToggle={() => toggle(pictures[at].key)}
+          onClose={() => setViewing(null)}
+        />
+      )}
     </Modal>
   );
 }

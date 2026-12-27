@@ -2,14 +2,15 @@
  * “从 QQ 收到的图片里挑”的数据这一半：认目录、一段时间一段时间地列图片、把挑中的添加进来。
  * 界面在 components/dialogs/QqDialog.tsx，目录和时间的规则在 core/qq.ts。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sha256Hex } from '../core/images';
-import { mergePictures, QQ_SOURCES, qqStickerNames, type QqImage, type QqLists, type QqRanges, type QqSource, type QqTab } from '../core/qq';
+import { mergePictures, QQ_SOURCES, qqStickerNames, type QqImage, type QqSource } from '../core/qq';
+import { arrange, mergeTabs, shownFrom, TAB_SOURCES, type QqLists, type QqRanges, type QqShown, type QqTab, type QqView } from '../core/qqView';
 import { useLibraryStore } from '../core/store';
 import { errorMessage } from '../core/subscription/sync';
 import { platform } from '../platform';
 import type { QqAccount, QqLocation } from '../platform/types';
-import { clearQqThumbs, qqPictureBroken, qqPictureHash, readQqPicture, retryQqThumbs } from './qqThumbs';
+import { clearQqPictures, compareWith, qqGroupOf, qqMineGroups, qqReadOf, readQqPicture, retryQqPictures, useQqBatches } from './qqReader';
 
 const DAY = 24 * 60 * 60 * 1000;
 /** 目录是这台电脑上的，记在本机，不进会同步到别的设备的资料文件 */
@@ -57,7 +58,7 @@ function chooseAccount(location: QqLocation): QqAccount {
 let users = 0;
 function release(): void {
   if (--users > 0) return;
-  clearQqThumbs();
+  clearQqPictures();
   void platform.qqRelease();
 }
 
@@ -136,7 +137,7 @@ export function useQqPictures() {
     (tab: QqTab, from: number) => {
       const { account, lists, ranges } = latest.current;
       if (!account) return;
-      const sources = (tab === 'all' ? QQ_SOURCES : [tab]).filter((s) => from < ranges[s]);
+      const sources = TAB_SOURCES[tab].filter((s) => from < ranges[s]);
       void work('earlier', async () => {
         const more = await Promise.all(sources.map((s) => (s === 'personal' ? [] : scan(account, s, from, ranges[s]))));
         const next = { lists: { ...lists }, ranges: { ...ranges } };
@@ -155,7 +156,7 @@ export function useQqPictures() {
     if (!account) return;
     void work('refresh', async () => {
       const lists = await scanAll(account, ranges);
-      retryQqThumbs();
+      retryQqPictures();
       return { lists, refreshed: refreshed + 1 };
     });
   }, [work]);
@@ -163,11 +164,54 @@ export function useQqPictures() {
   return { ...state, open, switchAccount, lookBack, refresh };
 }
 
+/** 每个页签里列出哪些。读过的图越来越多，跟着越分越准。everything：重复的、表情库里早就有的也列出来 */
+export function useQqViews(lists: QqLists, ranges: QqRanges, everything: boolean): { views: Record<QqTab, QqView>; all: QqImage[] } {
+  // 只算打开对话框之前就有的：刚加进来的要是马上从眼前消失，会以为没加上
+  const [had] = useState(() => {
+    const stickers = useLibraryStore.getState().stickers.filter((s) => s.hash);
+    return { stickers, hashes: new Set(stickers.map((s) => s.hash!)), sizes: new Set(stickers.map((s) => s.size)) };
+  });
+  useEffect(() => compareWith(had.stickers), [had]);
+  const batches = useQqBatches();
+  const merged = useMemo(() => mergeTabs(lists), [lists]);
+  const last = useRef<Record<QqTab, QqView> | null>(null);
+  const views = useMemo(() => {
+    const mine = qqMineGroups();
+    const facts = { readOf: qqReadOf, groupOf: qqGroupOf, had, mineIn: (group: number) => mine.get(group) };
+    const view = (tab: QqTab) => {
+      const next = arrange(merged[tab], shownFrom(ranges, tab), tab, facts, everything);
+      const old = last.current?.[tab].pictures;
+      // 又读完一批，列出来的却没变（大多数时候是这样）：还用原来那个数组，网格就不用重新排
+      return old && sameList(old, next.pictures) ? { ...next, pictures: old } : next;
+    };
+    return (last.current = { sticker: view('sticker'), photo: view('photo'), personal: view('personal'), all: view('all') });
+  }, [merged, ranges, everything, had, batches]);
+  return { views, all: merged.all };
+}
+
+function sameList(a: QqShown[], b: QqShown[]): boolean {
+  return a.length === b.length && a.every((p, i) => p === b[i] || (p.id === b[i].id && p.time === b[i].time && p.copies === b[i].copies && p.repeat === b[i].repeat && p.mine === b[i].mine));
+}
+
+/** 12 月 27 日 15:20 */
+export function pictureTime(time: number): string {
+  const d = new Date(time);
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 // ---------------------------------------------------------------- 添加
 
-/** 全选时该选上的：没添加过，也不是打不开的。还没滚到的不知道是哪种，先算上，添加时再跳过 */
-export function worthAdding(p: QqImage, owned: ReadonlyMap<string, string>): boolean {
-  return !qqPictureBroken(p.id) && !owned.has(qqPictureHash(p.id) ?? '');
+/** 表情库里已经有了的，说说在哪；没有的是 undefined。owned：内容的哈希 → 在哪个分类 */
+export function ownedNote(p: QqShown, owned: ReadonlyMap<string, string>): string | undefined {
+  const where = owned.get(qqReadOf(p.id)?.hash ?? '');
+  if (where !== undefined) return `已添加，在“${where}”里`;
+  const alike = owned.get(p.mine ?? '');
+  return alike === undefined ? undefined : `表情库里有一张画面一样的，在“${alike}”里`;
+}
+
+/** 全选时该选上的：不是重复的，库里没有，也不是打不开的。还没读过的不知道是哪种，先算上，添加时再跳过 */
+export function worthAdding(p: QqShown, owned: ReadonlyMap<string, string>): boolean {
+  return !p.repeat && qqReadOf(p.id) !== null && ownedNote(p, owned) === undefined;
 }
 
 export interface QqAddResult {
@@ -191,7 +235,7 @@ export async function addQqPictures(pictures: QqImage[], categoryId: string | nu
     for (const [i, p] of list.entries()) {
       if (signal.aborted) break;
       try {
-        const known = qqPictureHash(p.id);
+        const known = qqReadOf(p.id)?.hash;
         const bytes = known && has(known) ? null : await readQqPicture(p.id);
         if (!bytes || has(known ?? (await sha256Hex(bytes)))) {
           result.existing++;

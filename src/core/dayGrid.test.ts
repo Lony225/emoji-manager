@@ -58,6 +58,9 @@ describe('visibleBlocks', () => {
 
   it('看得见的每一张都在里面，看不见的行不在', () => {
     const many = layoutDayGrid([{ start: 0, count: 50 }, { start: 50, count: 1 }, { start: 51, count: 1000 }], 777, opts);
+    // 要核对几十万次，每次都调 expect 得好几秒：攒着不对的，最后一起看
+    const wrong: string[] = [];
+    let checked = 0;
     for (let top = 0; top < many.height; top += 37) {
       const shown = new Set<number>();
       for (const v of visibleBlocks(many, top, top + 400)) for (let i = v.from; i < v.to; i++) shown.add(many.blocks[v.block].start + i);
@@ -65,12 +68,15 @@ describe('visibleBlocks', () => {
         for (let i = 0; i < b.count; i++) {
           const y = b.top + cellOffset(many, i).top;
           const seen = y < top + 400 && y + many.cell > top;
-          if (seen) expect(shown.has(b.start + i)).toBe(true);
-          // 多画的至多是紧挨着的那一行（只露出缝）
-          else if (y >= top + 400 || y + many.cell + many.gap <= top) expect(shown.has(b.start + i)).toBe(false);
+          // 只露出缝的那一行，画不画都行
+          if (!seen && y < top + 400 && y + many.cell + many.gap > top) continue;
+          checked++;
+          if (shown.has(b.start + i) !== seen) wrong.push(`滚到 ${top}：第 ${b.start + i} 张`);
         }
       });
     }
+    expect(wrong).toEqual([]);
+    expect(checked).toBeGreaterThan(100_000);
   });
 });
 

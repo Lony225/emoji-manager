@@ -71,6 +71,83 @@ export function extFromBytes(bytes: Uint8Array): ImageExt | null {
   return null;
 }
 
+export interface ImageInfo {
+  ext: ImageExt;
+  /** 0 = 从文件头看不出来（avif、svg，或者文件不完整），要解码才知道 */
+  width: number;
+  height: number;
+  /** 一共几帧，1 = 不会动 */
+  frames: number;
+}
+
+/** 不解码，从文件里读出多大、几帧；不是认得的图片返回 null。照片按存着的方向算，要转过来看的（EXIF）不管 */
+export function imageInfo(bytes: Uint8Array): ImageInfo | null {
+  const ext = extFromBytes(bytes);
+  if (!ext) return null;
+  try {
+    return { ext, ...(PARSERS[ext]?.(bytes, new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)) ?? UNKNOWN) };
+  } catch {
+    // 读到了文件外面：文件不完整
+    return { ext, ...UNKNOWN };
+  }
+}
+
+const UNKNOWN = { width: 0, height: 0, frames: 1 };
+type Parser = (b: Uint8Array, v: DataView) => Omit<ImageInfo, 'ext'>;
+const ascii = (b: Uint8Array, at: number) => String.fromCharCode(...b.subarray(at, at + 4));
+
+const PARSERS: Partial<Record<ImageExt, Parser>> = {
+  png(b, v) {
+    // 会动的 PNG 在图像数据（IDAT）之前有一块 acTL，写着几帧
+    let frames = 1;
+    for (let i = 8; ascii(b, i + 4) !== 'IDAT'; i += 12 + v.getUint32(i)) {
+      if (ascii(b, i + 4) === 'acTL') frames = Math.max(1, v.getUint32(i + 8));
+    }
+    return { width: v.getUint32(16), height: v.getUint32(20), frames };
+  },
+  gif(b, v) {
+    const palette = (flags: number) => (flags & 0x80 ? 3 << ((flags & 7) + 1) : 0);
+    let i = 13 + palette(b[10]);
+    let frames = 0;
+    const skipBlocks = () => {
+      while (b[i]) i += b[i] + 1;
+      i++;
+    };
+    // 0x21 是附加信息，0x2c 是一帧，别的就是到头了
+    while (b[i] === 0x21 || b[i] === 0x2c) {
+      if (b[i] === 0x2c) {
+        frames++;
+        i += 11 + palette(b[i + 9]);
+      } else {
+        i += 2;
+      }
+      skipBlocks();
+    }
+    return { width: v.getUint16(6, true), height: v.getUint16(8, true), frames: Math.max(1, frames) };
+  },
+  jpg(b, v) {
+    // 一段一段往后找写着尺寸的那段（SOF）；C4、C8、CC 不是
+    let i = 2;
+    while (!(b[i + 1] >= 0xc0 && b[i + 1] <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(b[i + 1]))) i += b[i + 1] === 0xff ? 1 : 2 + v.getUint16(i + 2);
+    return { width: v.getUint16(i + 7), height: v.getUint16(i + 5), frames: 1 };
+  },
+  webp(b, v) {
+    const kind = ascii(b, 12);
+    if (kind === 'VP8 ') return { width: v.getUint16(26, true) & 0x3fff, height: v.getUint16(28, true) & 0x3fff, frames: 1 };
+    if (kind === 'VP8L') {
+      const bits = v.getUint32(21, true);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1, frames: 1 };
+    }
+    let frames = 0;
+    for (let i = 12; i + 8 <= b.length; i += 8 + v.getUint32(i + 4, true) + (v.getUint32(i + 4, true) & 1)) {
+      if (ascii(b, i) === 'ANMF') frames++;
+    }
+    const u24 = (at: number) => v.getUint16(at, true) | (v.getUint8(at + 2) << 16);
+    return { width: u24(24) + 1, height: u24(27) + 1, frames: Math.max(1, frames) };
+  },
+  bmp: (_b, v) => ({ width: v.getInt32(18, true), height: Math.abs(v.getInt32(22, true)), frames: 1 }),
+};
+
 export function mimeFromExt(ext: string): string {
   return EXT_TO_MIME[ext as ImageExt] ?? 'application/octet-stream';
 }
